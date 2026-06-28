@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Analytics } from "@vercel/analytics/react";
 
 const ADMIN_KEY = "smart-booking-admin-token";
 const DEPOSIT_PER_PERSON = 100000;
@@ -1323,8 +1324,13 @@ function AdminPage() {
 // ── ROUTER ──────────────────────────────────────────────────
 export default function App() {
   const route = getRoute();
-  if (route.name === "admin") return <AdminPage />;
-  if (route.name === "claim") return <ClaimPage token={route.token} />;
-  if (route.name === "pay") return <PaymentPage token={route.token} />;
-  return <GuestPage />;
+  return (
+    <>
+      {route.name === "admin" && <AdminPage />}
+      {route.name === "claim" && <ClaimPage token={route.token} />}
+      {route.name === "pay" && <PaymentPage token={route.token} />}
+      {route.name === "guest" && <GuestPage />}
+      <Analytics />
+    </>
+  );
 }
