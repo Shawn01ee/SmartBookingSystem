@@ -6,20 +6,31 @@ and uses time-range conflict detection instead of fixed slots.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import secrets
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
-from .config import ADMIN_TOKEN, DEPOSIT_PER_PERSON, DEV_FALLBACK_ADMIN_TOKEN
+from .config import (
+    ADMIN_TOKEN,
+    APP_BASE_URL,
+    CLAIM_TTL_SECONDS,
+    DEPOSIT_PER_PERSON,
+    DEV_FALLBACK_ADMIN_TOKEN,
+)
 from .db import SessionLocal
-from .engine import has_recent_email_verification, normalize_email, normalize_phone
+from .emailer import send_email
+from .engine import has_recent_email_verification, normalize_email, normalize_phone, utcnow
 from .models import (
     Appointment,
+    AppointmentClaim,
     AppointmentResource,
     Business,
     BusinessWaitlistRequest,
     Customer,
+    NotificationLog,
     Resource,
     Service,
     Staff,
@@ -36,6 +47,20 @@ from .schemas import (
 router = APIRouter()
 
 ACTIVE_APPOINTMENT_STATUSES = ["pending", "confirmed"]
+
+AVAILABILITY_STEP_MINUTES = 30
+# MVP opening hours until BusinessHour rows exist
+BUSINESS_HOURS = {"restaurant": [(time(12, 0), time(15, 0)), (time(18, 0), time(22, 0))]}
+DEFAULT_HOURS = [(time(10, 0), time(20, 0))]
+
+
+def _business_now(business: Business) -> datetime:
+    """Naive wall-clock 'now' in the business's own timezone (appointment times are stored naive-local)."""
+    try:
+        tz = ZoneInfo(business.timezone)
+    except (KeyError, ZoneInfoNotFoundError, ValueError):
+        tz = timezone.utc
+    return datetime.now(tz).replace(tzinfo=None)
 
 
 def get_db():
@@ -147,6 +172,173 @@ def get_or_create_customer(
     db.add(customer)
     db.flush()
     return customer
+
+
+def _default_service(db: Session, business_id: int, service_id: int | None) -> Service | None:
+    if service_id:
+        service = db.get(Service, service_id)
+        if service and service.business_id == business_id and service.is_active:
+            return service
+    return (
+        db.query(Service)
+        .filter(Service.business_id == business_id, Service.is_active.is_(True))
+        .order_by(Service.id.asc())
+        .first()
+    )
+
+
+def _confirm_appointment(
+    db: Session,
+    business: Business,
+    service: Service,
+    customer: Customer,
+    resource: Resource,
+    start_time: datetime,
+    end_time: datetime,
+    party_size: int | None,
+    staff_id: int | None = None,
+    notes: str | None = None,
+) -> Appointment:
+    deposit_required = business.business_type == "restaurant"
+    appointment = Appointment(
+        business_id=business.id,
+        customer_id=customer.id,
+        service_id=service.id,
+        staff_id=staff_id,
+        start_time=start_time,
+        end_time=end_time,
+        party_size=party_size,
+        status="confirmed",
+        deposit_required=deposit_required,
+        deposit_amount_cents=(DEPOSIT_PER_PERSON * party_size) if deposit_required and party_size else None,
+        deposit_status="pending" if deposit_required else "not_required",
+        notes=notes,
+    )
+    db.add(appointment)
+    db.flush()
+    db.add(AppointmentResource(appointment_id=appointment.id, resource_id=resource.id))
+    db.commit()
+    db.refresh(appointment)
+    return appointment
+
+
+# ---------------------------------------------------------------------------
+# v2 waitlist offer flow — mirrors the v1 claim-email state machine
+# ---------------------------------------------------------------------------
+
+def _send_offer_email(
+    db: Session,
+    business: Business,
+    waitlist: BusinessWaitlistRequest,
+    claim: AppointmentClaim,
+) -> tuple[bool, str]:
+    url = f"{APP_BASE_URL}/claim/{claim.token}"
+    subject = f"[{business.name}] 예약 가능 알림"
+    body = (
+        f"{waitlist.customer_name}님 안녕하세요.\n\n"
+        f"대기하신 시간에 자리가 생겼습니다.\n"
+        f"- 매장: {business.name}\n"
+        f"- 날짜: {claim.start_time.strftime('%Y-%m-%d')}\n"
+        f"- 시간: {claim.start_time.strftime('%H:%M')}\n"
+        + (f"- 인원: {waitlist.party_size}명\n" if waitlist.party_size else "")
+        + f"- 수락 링크: {url}\n\n"
+        f"오퍼는 {CLAIM_TTL_SECONDS // 60}분 동안 유효합니다."
+    )
+    ok, detail = send_email(waitlist.customer_email, subject, body)
+    db.add(
+        NotificationLog(
+            waitlist_id=waitlist.id,
+            claim_id=claim.id,
+            channel="email",
+            result="sent" if ok else "failed",
+            detail=f"[v2] {detail}",
+        )
+    )
+    db.commit()
+    return ok, detail
+
+
+def _create_v2_claim(
+    db: Session,
+    waitlist: BusinessWaitlistRequest,
+    service: Service,
+    start_time: datetime,
+    end_time: datetime,
+) -> AppointmentClaim:
+    claim = AppointmentClaim(
+        token=secrets.token_urlsafe(24),
+        business_id=waitlist.business_id,
+        waitlist_id=waitlist.id,
+        service_id=service.id,
+        start_time=start_time,
+        end_time=end_time,
+        expires_at=utcnow() + timedelta(seconds=CLAIM_TTL_SECONDS),
+        status="active",
+    )
+    db.add(claim)
+    waitlist.status = "offered"
+    db.commit()
+    db.refresh(claim)
+    return claim
+
+
+def dispatch_v2_waitlist(
+    db: Session,
+    business_id: int,
+    window_start: datetime,
+    window_end: datetime,
+) -> dict:
+    """Offer a freed time window to the oldest matching active waitlister."""
+    business = db.get(Business, business_id)
+    if not business:
+        return {"ok": False, "reason": "business_not_found"}
+
+    candidates = (
+        db.query(BusinessWaitlistRequest)
+        .filter(
+            BusinessWaitlistRequest.business_id == business_id,
+            BusinessWaitlistRequest.status == "active",
+            BusinessWaitlistRequest.desired_start < window_end,
+            BusinessWaitlistRequest.desired_end > window_start,
+        )
+        .order_by(BusinessWaitlistRequest.created_at.asc())
+        .all()
+    )
+    for waitlist in candidates:
+        service = _default_service(db, business_id, waitlist.service_id)
+        if not service:
+            continue
+        proposed_start = max(window_start, waitlist.desired_start)
+        if proposed_start >= waitlist.desired_end:
+            continue
+        proposed_end = proposed_start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
+        if not find_free_resource(db, business_id, proposed_start, proposed_end, waitlist.party_size):
+            continue
+        claim = _create_v2_claim(db, waitlist, service, proposed_start, proposed_end)
+        ok, detail = _send_offer_email(db, business, waitlist, claim)
+        return {"ok": ok, "claim_token": claim.token, "waitlist_id": waitlist.id, "detail": detail}
+    return {"ok": True, "reason": "no_matching_waitlisters"}
+
+
+def expire_v2_claims(db: Session) -> int:
+    """Expire overdue v2 offers and pass the window to the next waitlister."""
+    claims = (
+        db.query(AppointmentClaim)
+        .filter(AppointmentClaim.status == "active", AppointmentClaim.expires_at < utcnow())
+        .all()
+    )
+    processed = 0
+    for claim in claims:
+        claim.status = "expired"
+        waitlist = db.get(BusinessWaitlistRequest, claim.waitlist_id)
+        if waitlist and waitlist.status == "offered":
+            # Leave the queue instead of returning to "active" so the same
+            # ignored offer isn't re-sent in a loop; next waitlister gets it.
+            waitlist.status = "expired"
+        db.commit()
+        dispatch_v2_waitlist(db, claim.business_id, claim.start_time, claim.end_time)
+        processed += 1
+    return processed
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +465,37 @@ def list_business_staff(business_id: int, db: Session = Depends(get_db)) -> list
     return [serialize_staff(staff) for staff in staff_members]
 
 
+@router.get("/api/public/businesses/{business_id}/availability")
+def business_availability(
+    business_id: int,
+    service_id: int,
+    day: date,
+    party_size: int | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Candidate start times for a service on a day, with per-slot availability."""
+    business = db.get(Business, business_id)
+    if not business:
+        raise HTTPException(status_code=404, detail="Business not found")
+    service = db.get(Service, service_id)
+    if not service or service.business_id != business_id or not service.is_active:
+        raise HTTPException(status_code=400, detail="Invalid service")
+
+    total_minutes = service.duration_minutes + service.buffer_minutes
+    now = _business_now(business)
+    slots = []
+    for open_time, close_time in BUSINESS_HOURS.get(business.business_type, DEFAULT_HOURS):
+        cursor = datetime.combine(day, open_time)
+        closing = datetime.combine(day, close_time)
+        while cursor + timedelta(minutes=total_minutes) <= closing:
+            if cursor > now:
+                end = cursor + timedelta(minutes=total_minutes)
+                free = find_free_resource(db, business_id, cursor, end, party_size) is not None
+                slots.append({"start_time": cursor.strftime("%H:%M"), "available": free})
+            cursor += timedelta(minutes=AVAILABILITY_STEP_MINUTES)
+    return {"day": day.isoformat(), "service_id": service_id, "slots": slots}
+
+
 @router.post("/api/public/businesses/{business_id}/appointments")
 def create_appointment(
     business_id: int,
@@ -332,26 +555,11 @@ def create_appointment(
     if duplicate:
         raise HTTPException(status_code=409, detail="이미 같은 시간에 등록된 예약이 있습니다.")
 
-    deposit_required = business.business_type == "restaurant"
-    appointment = Appointment(
-        business_id=business_id,
-        customer_id=customer.id,
-        service_id=service.id,
-        staff_id=payload.staff_id,
-        start_time=start_time,
-        end_time=end_time,
-        party_size=payload.party_size,
-        status="confirmed",
-        deposit_required=deposit_required,
-        deposit_amount_cents=(DEPOSIT_PER_PERSON * payload.party_size) if deposit_required else None,
-        deposit_status="pending" if deposit_required else "not_required",
-        notes=payload.notes,
+    appointment = _confirm_appointment(
+        db, business, service, customer, resource,
+        start_time, end_time, payload.party_size,
+        staff_id=payload.staff_id, notes=payload.notes,
     )
-    db.add(appointment)
-    db.flush()
-    db.add(AppointmentResource(appointment_id=appointment.id, resource_id=resource.id))
-    db.commit()
-    db.refresh(appointment)
     return {"ok": True, "status": "confirmed", "appointment": serialize_appointment(db, appointment)}
 
 
@@ -400,6 +608,70 @@ def create_business_waitlist(
     db.commit()
     db.refresh(waitlist)
     return {"ok": True, "waitlist_id": waitlist.id}
+
+
+@router.get("/api/public/v2/claims/{token}")
+def get_v2_claim(token: str, db: Session = Depends(get_db)) -> dict:
+    claim = db.query(AppointmentClaim).filter(AppointmentClaim.token == token).first()
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    business = db.get(Business, claim.business_id)
+    waitlist = db.get(BusinessWaitlistRequest, claim.waitlist_id)
+    service = db.get(Service, claim.service_id)
+    if not business or not waitlist:
+        raise HTTPException(status_code=404, detail="Claim context not found")
+    return {
+        "token": claim.token,
+        "status": claim.status,
+        "expires_at": claim.expires_at.isoformat(),
+        "business_name": business.name,
+        "business_type": business.business_type,
+        "service_name": service.name if service else "—",
+        "start_time": claim.start_time.isoformat(),
+        "end_time": claim.end_time.isoformat(),
+        "party_size": waitlist.party_size,
+        "customer_name": waitlist.customer_name,
+    }
+
+
+@router.post("/api/public/v2/claims/{token}/accept")
+def accept_v2_claim(token: str, db: Session = Depends(get_db)) -> dict:
+    claim = db.query(AppointmentClaim).filter(AppointmentClaim.token == token).first()
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found")
+    if claim.status != "active":
+        raise HTTPException(status_code=400, detail=f"claim_not_active:{claim.status}")
+    if claim.expires_at < utcnow():
+        claim.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=400, detail="claim_expired")
+
+    business = db.get(Business, claim.business_id)
+    waitlist = db.get(BusinessWaitlistRequest, claim.waitlist_id)
+    service = db.get(Service, claim.service_id)
+    if not business or not waitlist or not service:
+        raise HTTPException(status_code=400, detail="offer_unavailable")
+
+    resource = find_free_resource(db, business.id, claim.start_time, claim.end_time, waitlist.party_size)
+    if not resource:
+        claim.status = "expired"
+        waitlist.status = "expired"
+        db.commit()
+        dispatch_v2_waitlist(db, business.id, claim.start_time, claim.end_time)
+        raise HTTPException(status_code=400, detail="offer_unavailable")
+
+    customer = get_or_create_customer(
+        db, business.id, waitlist.customer_name, waitlist.customer_email, waitlist.phone_number
+    )
+    appointment = _confirm_appointment(
+        db, business, service, customer, resource,
+        claim.start_time, claim.end_time, waitlist.party_size,
+        notes=waitlist.notes,
+    )
+    claim.status = "accepted"
+    waitlist.status = "fulfilled"
+    db.commit()
+    return {"ok": True, "appointment": serialize_appointment(db, appointment)}
 
 
 @router.get("/api/public/my-appointments")
@@ -546,9 +818,63 @@ def admin_update_appointment_status(
     appointment = db.get(Appointment, appointment_id)
     if not appointment:
         raise HTTPException(status_code=404, detail="Appointment not found")
+    frees_window = appointment.status in ACTIVE_APPOINTMENT_STATUSES and status in {"cancelled", "no_show"}
     appointment.status = status
     db.commit()
-    return {"ok": True, "appointment": serialize_appointment(db, appointment)}
+    dispatch = None
+    if frees_window:
+        dispatch = dispatch_v2_waitlist(db, appointment.business_id, appointment.start_time, appointment.end_time)
+    return {"ok": True, "appointment": serialize_appointment(db, appointment), "dispatch": dispatch}
+
+
+@router.post("/api/admin/v2/waitlist/{waitlist_id}/dispatch")
+def admin_dispatch_v2_waitlist(
+    waitlist_id: int,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Force-send (or re-send) an offer to one specific waitlister if a resource is free."""
+    waitlist = db.get(BusinessWaitlistRequest, waitlist_id)
+    if not waitlist:
+        raise HTTPException(status_code=404, detail="Waitlist request not found")
+    if waitlist.status not in {"active", "offered"}:
+        raise HTTPException(status_code=400, detail=f"waitlist_not_active:{waitlist.status}")
+    business = db.get(Business, waitlist.business_id)
+    service = _default_service(db, waitlist.business_id, waitlist.service_id)
+    if not business or not service:
+        raise HTTPException(status_code=400, detail="business_or_service_missing")
+
+    stale = (
+        db.query(AppointmentClaim)
+        .filter(AppointmentClaim.waitlist_id == waitlist_id, AppointmentClaim.status == "active")
+        .first()
+    )
+    if stale:
+        stale.status = "expired"
+        db.commit()
+
+    start = waitlist.desired_start
+    end = start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
+    if not find_free_resource(db, waitlist.business_id, start, end, waitlist.party_size):
+        return {"ok": False, "reason": "no_free_resource"}
+    claim = _create_v2_claim(db, waitlist, service, start, end)
+    ok, detail = _send_offer_email(db, business, waitlist, claim)
+    return {"ok": ok, "claim_token": claim.token, "detail": detail}
+
+
+@router.delete("/api/admin/v2/waitlist/{waitlist_id}")
+def admin_delete_v2_waitlist(
+    waitlist_id: int,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    waitlist = db.get(BusinessWaitlistRequest, waitlist_id)
+    if not waitlist:
+        raise HTTPException(status_code=404, detail="Waitlist request not found")
+    db.query(AppointmentClaim).filter(AppointmentClaim.waitlist_id == waitlist_id).delete(synchronize_session=False)
+    db.delete(waitlist)
+    db.commit()
+    return {"ok": True}
 
 
 @router.get("/api/admin/v2/dashboard")
@@ -619,21 +945,21 @@ def seed_v2_demo_data(db: Session) -> None:
         business_type="restaurant",
         description="Fine dining demo restaurant.",
         contact_email="ops@mosuseoul.local",
-        timezone="Asia/Seoul",
+        timezone="Australia/Melbourne",
     )
     salon = Business(
         name="Atelier Hair",
         business_type="hair_salon",
         description="Demo hair salon with two designers.",
         contact_email="hello@atelierhair.local",
-        timezone="Asia/Seoul",
+        timezone="Australia/Melbourne",
     )
     nail = Business(
         name="Muse Nail Studio",
         business_type="nail_salon",
         description="Demo nail salon with two stations.",
         contact_email="hello@musenail.local",
-        timezone="Asia/Seoul",
+        timezone="Australia/Melbourne",
     )
     db.add_all([restaurant, salon, nail])
     db.flush()

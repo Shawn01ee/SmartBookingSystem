@@ -33,6 +33,8 @@ uv run python scripts/smoke_test.py
 
 **SmartBookingSystem v2** is a web-first appointment and reservation management SaaS for small service businesses (restaurants, hair salons, nail salons, …), with a **FastAPI backend** and **React + Vite frontend**. It evolved from a restaurant-only booking system (v1); the v1 restaurant/slot endpoints and models are kept for backward compatibility during migration.
 
+Before making broad product, data-model, or UI decisions, read `docs/product-direction.md`. It captures the intended positioning: keep the existing repository, reuse the v1 backend strengths, rebuild the v2 frontend around a practical web-first B2B SaaS, provide mobile responsive customer booking pages, and defer PWA/native app work until later.
+
 ```
 app/
   main.py            # FastAPI app, v1 route handlers, startup seed data
@@ -46,7 +48,7 @@ app/
   emailer.py         # SMTP sender (falls back to console in dev)
   static/            # Fallback SPA files (overridden by frontend/dist at runtime)
 frontend/src/
-  App.jsx            # ~1400-line single-file React app (currently v1 restaurant UI)
+  App.jsx            # single-file React app: v2 booking flow (business→service→time grid), claim/pay pages, admin v1·v2 tabs
   main.jsx           # Vite entry point
 scripts/
   smoke_test.py      # End-to-end integration test via HTTP (v1 flow)
@@ -67,7 +69,15 @@ restaurant_booking.db  # SQLite database (auto-seeded on first run)
 - If `staff_id` given, staff double-booking is also rejected
 - `party_size` required only for `business_type == "restaurant"`; restaurants get a mock deposit (`DEPOSIT_PER_PERSON × party_size`, status `pending`)
 - Public appointment/waitlist creation requires a recent email verification (same gate as v1)
+- `GET /api/public/businesses/{id}/availability?service_id=&day=` computes candidate start times (30-min steps within per-type opening hours) and filters past times using the business's own `timezone` (default `Australia/Melbourne`)
 - Demo seed (`seed_v2_demo_data`): Mosu Seoul (restaurant), Atelier Hair (hair_salon), Muse Nail Studio (nail_salon)
+
+### v2 waitlist offer flow (`app/routes_v2.py`, mirrors the v1 claim state machine)
+- Admin sets an active appointment to `cancelled`/`no_show` → `dispatch_v2_waitlist` offers the freed window to the oldest overlapping active `BusinessWaitlistRequest`
+- Offer = `AppointmentClaim` (TTL `CLAIM_TTL_SECONDS`) + `[매장명] 예약 가능 알림` email with `/claim/{token}` link; logged to `NotificationLog` with `[v2]` prefix
+- `POST /api/public/v2/claims/{token}/accept` → appointment confirmed immediately (no payment step)
+- `expire_v2_claims` runs in `engine_tick` / admin engine-run; expired offers mark the waitlist row `expired` (no re-offer loop) and dispatch the next waitlister
+- Frontend `/claim/{token}` page tries the v1 claim endpoint first, falls back to v2
 
 ### Frontend serving
 In production, `frontend/dist/` is built and FastAPI serves it as a StaticFiles mount. The SPA handles four client-side routes (`/`, `/admin`, `/claim/:token`, `/pay/:token`); all unknown paths fall back to `index.html`.
@@ -103,7 +113,8 @@ All admin endpoints require the header `X-Admin-Token: <ADMIN_TOKEN>`. Key endpo
 v2:
 - `GET /api/admin/v2/dashboard` — full v2 snapshot (businesses with services/resources/staff/appointments/waitlists)
 - `POST /api/admin/businesses` — create business; nested `/services`, `/resources`, `/staff` create children
-- `POST /api/admin/appointments/{id}/status` — set confirmed/cancelled/completed/no_show
+- `POST /api/admin/appointments/{id}/status` — set confirmed/cancelled/completed/no_show; cancel/no-show auto-dispatches a waitlist offer
+- `POST /api/admin/v2/waitlist/{id}/dispatch` — force-send an offer to one waitlister; `DELETE /api/admin/v2/waitlist/{id}` removes it
 
 v1 (legacy):
 - `GET /api/admin/dashboard` — v1 snapshot (restaurants, tables, slots, waitlist, logs)

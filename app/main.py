@@ -47,7 +47,7 @@ from .schemas import (
     TableCreate,
     WaitlistCreate,
 )
-from .routes_v2 import router as v2_router, seed_v2_demo_data
+from .routes_v2 import expire_v2_claims, router as v2_router, seed_v2_demo_data
 from .table_assignment import refresh_slot_open_state
 
 
@@ -351,6 +351,7 @@ def engine_tick() -> None:
     try:
         expire_claims_and_escalate(db)
         expire_payments_and_release(db)
+        expire_v2_claims(db)
     finally:
         db.close()
 
@@ -876,7 +877,8 @@ def admin_run_engine(
 ) -> dict:
     claims = expire_claims_and_escalate(db)
     payments = expire_payments_and_release(db)
-    return {"ok": True, "expired_claims": claims, "expired_payments": payments}
+    v2_claims = expire_v2_claims(db)
+    return {"ok": True, "expired_claims": claims, "expired_payments": payments, "expired_v2_claims": v2_claims}
 
 
 def spa() -> FileResponse:

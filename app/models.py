@@ -168,7 +168,7 @@ class Business(Base):
     business_type: Mapped[str] = mapped_column(String(40), index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    timezone: Mapped[str] = mapped_column(String(80), default="Asia/Seoul")
+    timezone: Mapped[str] = mapped_column(String(80), default="Australia/Melbourne")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -248,6 +248,23 @@ class AppointmentResource(Base):
     resource_id: Mapped[int] = mapped_column(ForeignKey("resources.id"), index=True)
 
     __table_args__ = (UniqueConstraint("appointment_id", "resource_id", name="uq_appointment_resource"),)
+
+
+class AppointmentClaim(Base):
+    """v2 waitlist offer: a freed time window reserved for one waitlister until the TTL expires."""
+
+    __tablename__ = "appointment_claims"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id"), index=True)
+    waitlist_id: Mapped[int] = mapped_column(ForeignKey("business_waitlist_requests.id"), index=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id"), index=True)
+    start_time: Mapped[datetime] = mapped_column(DateTime, index=True)
+    end_time: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class BusinessWaitlistRequest(Base):

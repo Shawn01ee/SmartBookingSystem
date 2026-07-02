@@ -40,6 +40,9 @@ conflict ⇔ new_start < existing_end AND new_end > existing_start
 - 리소스 자동 배정: 인원수를 수용하는 가장 작은 리소스 우선, 없으면 대기 등록 권장
 - 지정 직원(staff)이 있으면 직원 스케줄 충돌도 함께 검사
 - 레스토랑 업종만 `party_size` 필수 + 보증금(모의) 적용
+- 비즈니스별 `timezone` 기준으로 지난 시간대 자동 비활성화
+
+**대기자 오퍼 플로우 (노쇼/취소 → 자동 재판매)**: 예약이 취소되거나 노쇼 처리되면 해당 시간대와 겹치는 가장 오래된 대기자에게 `[매장명] 예약 가능 알림` 이메일과 수락 링크를 자동 발송합니다. 오퍼는 `CLAIM_TTL_SECONDS` 동안 유효하며, 만료되면 다음 대기자에게 넘어갑니다. 수락 시 예약이 즉시 확정됩니다.
 
 ---
 
@@ -62,8 +65,10 @@ conflict ⇔ new_start < existing_end AND new_end > existing_start
 | GET | `/businesses/{id}/services` | 서비스 목록 |
 | GET | `/businesses/{id}/resources` | 리소스 목록 |
 | GET | `/businesses/{id}/staff` | 직원 목록 |
+| GET | `/businesses/{id}/availability?service_id=&day=` | 서비스 duration 기반 예약 가능 시간 그리드 |
 | POST | `/businesses/{id}/appointments` | 예약 생성 (충돌 시 `waitlist_recommended`) |
 | POST | `/businesses/{id}/waitlist` | 대기 등록 |
+| GET · POST | `/v2/claims/{token}` · `/v2/claims/{token}/accept` | 대기 오퍼 조회 · 수락 (즉시 확정) |
 | GET | `/my-appointments?email=` | 내 예약/대기 조회 |
 | POST | `/email-verifications/request` · `/confirm` | 이메일 인증 |
 
@@ -72,7 +77,8 @@ conflict ⇔ new_start < existing_end AND new_end > existing_start
 |---|---|---|
 | POST | `/api/admin/businesses` | 비즈니스 생성 |
 | POST | `/api/admin/businesses/{id}/services` · `/resources` · `/staff` | 서비스/리소스/직원 생성 |
-| POST | `/api/admin/appointments/{id}/status` | 상태 변경 (confirmed/cancelled/completed/no_show) |
+| POST | `/api/admin/appointments/{id}/status` | 상태 변경 (취소/노쇼 시 대기자에게 오퍼 자동 발송) |
+| POST | `/api/admin/v2/waitlist/{id}/dispatch` | 특정 대기자에게 오퍼 강제 발송 |
 | GET | `/api/admin/v2/dashboard` | v2 전체 스냅샷 |
 
 v1 레스토랑 전용 엔드포인트(`/api/public/restaurants/*`, `/api/admin/restaurants/*` 등)는 마이그레이션 기간 동안 그대로 유지됩니다.
@@ -136,6 +142,6 @@ app/
   config.py            # 환경 변수
   emailer.py           # SMTP 발송
 frontend/src/
-  App.jsx              # React SPA (현재 v1 레스토랑 UI — v2 전환 예정)
+  App.jsx              # React SPA — v2 예약 플로우 (매장→서비스→시간), 클레임/결제, 어드민 v1·v2 탭
   styles.css           # 디자인 시스템
 ```

@@ -106,7 +106,7 @@ class BusinessCreate(BaseModel):
     business_type: str = Field(pattern=BUSINESS_TYPE_PATTERN)
     description: str | None = None
     contact_email: EmailStr | None = None
-    timezone: str = Field(default="Asia/Seoul", max_length=80)
+    timezone: str = Field(default="Australia/Melbourne", max_length=80)
 
 
 class BusinessOut(BaseModel):
