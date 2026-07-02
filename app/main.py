@@ -47,6 +47,7 @@ from .schemas import (
     TableCreate,
     WaitlistCreate,
 )
+from .routes_v2 import router as v2_router, seed_v2_demo_data
 from .table_assignment import refresh_slot_open_state
 
 
@@ -67,6 +68,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(v2_router)
 
 
 def get_db():
@@ -323,6 +325,7 @@ def on_startup() -> None:
     db = SessionLocal()
     try:
         seed_demo_data(db)
+        seed_v2_demo_data(db)
         sync_all_slot_open_states(db)
     finally:
         db.close()

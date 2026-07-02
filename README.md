@@ -1,57 +1,81 @@
-# Smart Booking System
+# SmartBookingSystem v2
 
-미슐랭 파인다이닝 레스토랑을 위한 풀스택 예약 플랫폼입니다.
+SmartBookingSystem v2 is a web-first appointment and reservation management SaaS for small service businesses. It generalises the original restaurant booking system (v1) into a broader platform based on **businesses, services, resources, staff, customers, and appointments**.
 
-**Live →** [smart-booking-system-lime.vercel.app](https://smart-booking-system-lime.vercel.app)
-
----
-
-## 주요 기능
-
-### 예약 플로우
-| 단계 | 설명 |
-|------|------|
-| 이메일 인증 | 예약 전 6자리 코드 인증 (10분 유효) |
-| 날짜 · 시간 선택 | 오늘부터 7일 롤링 윈도우, 지난 시간 자동 비활성화 |
-| 코스 자동 지정 | 12:00 · 13:00 → 런치, 18:00 이후 → 디너 |
-| 인원 선택 | 최대 6명 |
-| 테이블 배정 | 최적 테이블 조합 알고리즘 (단일 우선, 최대 3테이블 조합) |
-| 결제 | 인당 보증금 모의 결제 (10분 유효) |
-| 예약 확정 | 이메일 확인 및 예약 완료 화면 |
-
-### 만석 시 자동 대기 등록
-- 슬롯이 꽉 찬 경우 별도 이동 없이 **즉시 대기 등록 흐름**으로 전환
-- 대기 순서가 되면 클레임 링크를 이메일로 발송 (3분 유효)
-- 클레임 수락 → 결제 완료 → 예약 확정
-
-### 내 예약 조회
-- 이메일로 본인 예약 및 대기 상태를 언제든지 확인 가능
-
-### 슬롯 자동 롤링
-- 매일 자정 하루치 슬롯을 자동 추가해 항상 7일치 예약 가능
-- Vercel 서버리스 환경에서는 슬롯 조회 첫 요청 시 자동 처리
-
-### 어드민 대시보드 (`/admin`)
-| 기능 | 설명 |
-|------|------|
-| 레스토랑 관리 | 생성 · 삭제 (관련 슬롯 · 예약 · 대기열 cascade 삭제) |
-| 테이블 · 슬롯 추가 | 레스토랑별 테이블 및 날짜/시간 슬롯 생성 |
-| 슬롯별 예약 현황 | 오늘 이후 슬롯만 표시, 예약별 취소/삭제 버튼 |
-| 전체 삭제 | 예약 + 대기 요청 + 클레임 + 오픈 슬롯 + 로그 일괄 삭제 |
-| 대기 요청 관리 | 개별 삭제 시 연관 클레임 · 오픈 슬롯 자동 정리 |
-| 대기열 강제 발송 | 기존 오퍼가 있어도 재발송 가능 |
-| 만료 검사 | 클레임 · 결제 TTL 수동 실행 |
-| 홈으로 버튼 | 관리자 페이지에서 예약 홈으로 바로 이동 |
+**Live (v1) →** [smart-booking-system-lime.vercel.app](https://smart-booking-system-lime.vercel.app)
 
 ---
 
-## 예약 상태 머신
+## Problem
+
+Many small service businesses such as restaurants, hair salons, nail salons, massage shops, tutoring studios, and clinics still manage bookings through phone calls, Instagram DMs, Google messages, spreadsheets, handwritten notes, or staff memory. This creates duplicated bookings, missed appointments, no-shows, staff schedule conflicts, empty resources, and lost customer context.
+
+SmartBookingSystem v2 solves this by giving each business a simple dashboard to manage services, resources, staff, appointments, waitlists, customers, reminders, and no-show status in one place.
+
+> 예약제로 운영되는 소규모 비즈니스(식당, 미용실, 네일샵 등)가 서비스 · 직원 · 리소스 · 고객 예약 · 노쇼 · 대기 관리를 하나의 웹 대시보드에서 처리할 수 있게 해주는 예약 운영 SaaS입니다.
+
+---
+
+## Domain model (v2)
+
+| v1 (restaurant-only) | v2 (generalised) |
+|---|---|
+| Restaurant | **Business** (`business_type`: restaurant, hair_salon, nail_salon, …) |
+| Course / meal period | **Service** (duration + buffer + price) |
+| DiningTable | **Resource** (table, chair, room, station, …) |
+| — | **Staff** (designer, nail artist, therapist, …) |
+| Guest fields on reservation | **Customer** (profile scoped to a business) |
+| Reservation (slot-based) | **Appointment** (time-range-based) |
+| ReservationTable | **AppointmentResource** |
+| Restaurant waitlist | **BusinessWaitlistRequest** (per business, time-range) |
+
+핵심 알고리즘 — 시간 범위 충돌 검사:
 
 ```
-이메일 인증 → 날짜 / 시간 / 코스 / 인원 선택 → 예약 요청
-  ├─ 잔여석 있음 → 결제 대기(10분) → 확정
-  └─ 만석 → 대기 등록 → 오퍼 발송(3분) → 수락 → 결제 → 확정
+conflict ⇔ new_start < existing_end AND new_end > existing_start
+(status가 pending / confirmed인 예약만 대상)
 ```
+
+- 예약 생성 시 서비스의 `duration_minutes + buffer_minutes`로 종료 시각을 계산
+- 리소스 자동 배정: 인원수를 수용하는 가장 작은 리소스 우선, 없으면 대기 등록 권장
+- 지정 직원(staff)이 있으면 직원 스케줄 충돌도 함께 검사
+- 레스토랑 업종만 `party_size` 필수 + 보증금(모의) 적용
+
+---
+
+## MVP scope
+
+**지원 업종 (시드 데모 포함)**: Restaurant (Mosu Seoul) · Hair Salon (Atelier Hair) · Nail Salon (Muse Nail Studio)
+
+**포함**: Business/Service/Resource/Staff 생성(어드민), 고객 자동 생성·조회, 예약 생성 + 시간 충돌 검사, 리소스 자동 배정, 업종별 대기 등록, 이메일 인증, 보증금 모의 결제(레스토랑), 어드민 대시보드, 노쇼 상태 관리
+
+**제외**: 네이티브 앱, 실결제 정산, POS 연동, 리뷰/지도 검색, AI 추천, 급여/재고 관리, 기본 SMS
+
+---
+
+## API
+
+### Public (`/api/public`)
+| Method | Path | 설명 |
+|---|---|---|
+| GET | `/businesses` | 비즈니스 목록 |
+| GET | `/businesses/{id}/services` | 서비스 목록 |
+| GET | `/businesses/{id}/resources` | 리소스 목록 |
+| GET | `/businesses/{id}/staff` | 직원 목록 |
+| POST | `/businesses/{id}/appointments` | 예약 생성 (충돌 시 `waitlist_recommended`) |
+| POST | `/businesses/{id}/waitlist` | 대기 등록 |
+| GET | `/my-appointments?email=` | 내 예약/대기 조회 |
+| POST | `/email-verifications/request` · `/confirm` | 이메일 인증 |
+
+### Admin (`X-Admin-Token` 헤더 필요)
+| Method | Path | 설명 |
+|---|---|---|
+| POST | `/api/admin/businesses` | 비즈니스 생성 |
+| POST | `/api/admin/businesses/{id}/services` · `/resources` · `/staff` | 서비스/리소스/직원 생성 |
+| POST | `/api/admin/appointments/{id}/status` | 상태 변경 (confirmed/cancelled/completed/no_show) |
+| GET | `/api/admin/v2/dashboard` | v2 전체 스냅샷 |
+
+v1 레스토랑 전용 엔드포인트(`/api/public/restaurants/*`, `/api/admin/restaurants/*` 등)는 마이그레이션 기간 동안 그대로 유지됩니다.
 
 ---
 
@@ -75,7 +99,7 @@
 # Backend
 uv sync
 uv run uvicorn app.main:app --reload
-# → http://127.0.0.1:8000
+# → http://127.0.0.1:8000  (시드: 레스토랑 + 미용실 + 네일샵 데모)
 
 # Frontend (개발 서버)
 cd frontend
@@ -94,7 +118,6 @@ npm run dev
 | `DEPOSIT_PER_PERSON` | `100000` | 인당 보증금 (원) |
 | `CLAIM_TTL_SECONDS` | `180` | 대기 오퍼 유효 시간 (초) |
 | `PAYMENT_TTL_SECONDS` | `600` | 결제 유효 시간 (초) |
-| `MAX_RESERVATIONS_PER_SLOT` | `3` | 슬롯당 최대 예약 수 |
 | `SMTP_HOST` / `SMTP_*` | — | SMTP 설정 (생략 시 콘솔 출력) |
 
 ---
@@ -103,17 +126,16 @@ npm run dev
 
 ```
 app/
-  main.py              # FastAPI 라우터 · 시드 데이터 · 슬롯 롤링
-  engine.py            # 대기열 디스패치 · TTL 만료 · force 재발송
-  table_assignment.py  # 테이블 조합 알고리즘
-  models.py            # SQLAlchemy ORM 모델
-  schemas.py           # Pydantic 스키마
-  db.py                # DB 엔진 (NullPool for PostgreSQL)
+  main.py              # FastAPI 앱 · v1 라우터 · 시드 · 슬롯 롤링
+  routes_v2.py         # v2 라우터 · 시간 충돌 검사 · 리소스 배정 · v2 시드
+  engine.py            # v1 대기열 디스패치 · TTL 만료
+  table_assignment.py  # v1 테이블 조합 알고리즘
+  models.py            # SQLAlchemy 모델 (v1 + v2)
+  schemas.py           # Pydantic 스키마 (v1 + v2)
+  db.py                # DB 엔진
   config.py            # 환경 변수
   emailer.py           # SMTP 발송
 frontend/src/
-  App.jsx              # React SPA (전체 뷰 단일 파일)
-  styles.css           # Cormorant Garamond 럭셔리 디자인 시스템
-frontend/public/
-  og-image.png         # Open Graph 링크 미리보기 이미지 (1200×630)
+  App.jsx              # React SPA (현재 v1 레스토랑 UI — v2 전환 예정)
+  styles.css           # 디자인 시스템
 ```
