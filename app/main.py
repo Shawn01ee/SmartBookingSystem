@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta, time
+from datetime import date, datetime, timedelta, time, timezone
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -103,7 +103,7 @@ def serialize_slot(slot: Slot) -> dict:
 
 def serialize_dashboard(db: Session) -> dict:
     restaurants = db.query(Restaurant).order_by(Restaurant.name.asc()).all()
-    slots = db.query(Slot).filter(Slot.day >= date.today()).order_by(Slot.day.asc(), Slot.time.asc()).all()
+    slots = db.query(Slot).filter(Slot.day >= _today_kst()).order_by(Slot.day.asc(), Slot.time.asc()).all()
     waitlists = db.query(WaitlistRequest).order_by(WaitlistRequest.created_at.desc()).limit(100).all()
     logs = db.query(NotificationLog).order_by(NotificationLog.sent_at.desc()).limit(100).all()
 
@@ -210,9 +210,15 @@ def serialize_dashboard(db: Session) -> dict:
 
 SLOT_TIMES = [time(12, 0), time(13, 0), time(18, 0), time(19, 0), time(20, 0)]
 
+_KST = timezone(timedelta(hours=9))
+
+
+def _today_kst() -> date:
+    return datetime.now(_KST).date()
+
 
 def _ensure_weekly_slots(db: Session, restaurant: Restaurant) -> None:
-    today = date.today()
+    today = _today_kst()
     changed = False
     for offset in range(7):
         day = today + timedelta(days=offset)
@@ -235,9 +241,9 @@ _last_maintenance_date: date | None = None
 
 def daily_slot_maintenance() -> None:
     """Ensure a rolling 7-day window of slots exists for every restaurant.
-    Safe to call on every request — skips if already run today."""
+    Safe to call on every request — skips if already run today (KST)."""
     global _last_maintenance_date
-    today = date.today()
+    today = _today_kst()
     if _last_maintenance_date == today:
         return
     db = SessionLocal()
@@ -639,6 +645,7 @@ def admin_dashboard(
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
+    daily_slot_maintenance()
     return serialize_dashboard(db)
 
 

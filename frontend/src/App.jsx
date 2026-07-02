@@ -185,7 +185,7 @@ function GuestPage() {
     if (slots[0]) { setSelDay(slots[0].day); setSelSlotId(slots[0].id); }
   }
   function openWaitlist() { setModal("waitlist"); setWaitMsg(null); setWaitVerMsg(null); }
-  function closeModal() { setModal(null); setModalMsg(null); }
+  function closeModal() { setModal(null); setModalMsg(null); setMyData(null); setMyMsg(null); setMyEmail(""); }
 
   async function requestCode(email, setMsg) {
     const n = normalizeEmail(email);
@@ -658,17 +658,11 @@ function GuestPage() {
                 <div className="info-fields">
                   <div className="info-field full">
                     <label>이메일</label>
-                    <div className="verify-row">
-                      <div className="info-field" style={{ margin: 0, flex: 1 }}>
-                        <input type="email" value={myEmail}
-                          onChange={e => setMyEmail(e.target.value)}
-                          onKeyDown={e => e.key === "Enter" && fetchMyReservations()}
-                          placeholder="name@example.com" />
-                      </div>
-                      <button className="verify-btn" type="button"
-                        onClick={fetchMyReservations} disabled={myLoading}>
-                        {myLoading ? "조회 중…" : "조회"}
-                      </button>
+                    <div className="info-field" style={{ margin: 0 }}>
+                      <input type="email" value={myEmail}
+                        onChange={e => setMyEmail(e.target.value)}
+                        onKeyDown={e => e.key === "Enter" && fetchMyReservations()}
+                        placeholder="name@example.com" />
                     </div>
                   </div>
                 </div>
@@ -725,7 +719,10 @@ function GuestPage() {
                 )}
               </div>
               <div className="modal-foot">
-                <button className="modal-next-btn" style={{ width: "100%" }} onClick={closeModal}>닫기</button>
+                <button className="modal-next-btn" style={{ width: "100%" }}
+                  onClick={fetchMyReservations} disabled={myLoading}>
+                  {myLoading ? "조회 중…" : "조회"}
+                </button>
               </div>
             </>
           )}
