@@ -39,6 +39,7 @@ Before making broad product, data-model, or UI decisions, read `docs/product-dir
 app/
   main.py            # FastAPI app, v1 route handlers, startup seed data
   routes_v2.py       # v2 routes: business/service/resource/staff/appointment + time-conflict logic + v2 seed
+  routes_owner.py    # business-owner accounts: passwordless email-code register/login, /api/owner/* scoped to own business
   engine.py          # v1 logic: waitlist dispatch, claim/payment TTL expiry
   table_assignment.py  # v1 table-combination matching algorithm
   models.py          # SQLAlchemy ORM models (v1 + v2 sections)
@@ -106,6 +107,13 @@ In dev, Vite proxies `/api/*` to port 8000 and serves the React app on port 5173
 | `PAYMENT_TTL_SECONDS` | `600` | Seconds to complete payment |
 | `DEPOSIT_PER_PERSON` | `5000` | Mock deposit amount (KRW) |
 | `SMTP_*` | — | SMTP config; omit for console email output |
+
+### Owner accounts (`app/routes_owner.py`)
+Three auth tiers: guests (email verification per booking), **business owners** (`X-Owner-Token`), platform admin (`X-Admin-Token`).
+- Register/login are passwordless: both require a recent email verification (same 6-digit code flow guests use), then issue an opaque `OwnerSession` token (TTL `OWNER_SESSION_TTL_SECONDS`, default 7 days)
+- `POST /api/public/owner/register` creates Business + BusinessOwner + session in one step; one business per owner email (unique)
+- All `/api/owner/*` endpoints resolve the session to `owner.business_id` and only touch that business (dashboard, services/resources/staff creation, appointment status changes with waitlist dispatch, waitlist dispatch/delete, logout)
+- Owner dashboard UI at `/owner`; demo owners seeded: `mosu.owner@example.com`, `atelier.owner@example.com`, `muse.owner@example.com` (login with console-printed codes)
 
 ### Admin API
 All admin endpoints require the header `X-Admin-Token: <ADMIN_TOKEN>`. Key endpoints:

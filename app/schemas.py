@@ -199,6 +199,19 @@ class AppointmentOut(BaseModel):
     resources: list[str]
 
 
+class OwnerRegisterIn(BaseModel):
+    business_name: str = Field(min_length=2, max_length=120)
+    business_type: str = Field(pattern=BUSINESS_TYPE_PATTERN)
+    description: str | None = Field(default=None, max_length=2000)
+    owner_name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    timezone: str = Field(default="Australia/Melbourne", max_length=80)
+
+
+class OwnerLoginIn(BaseModel):
+    email: EmailStr
+
+
 class BusinessWaitlistCreate(BaseModel):
     service_id: int | None = None
     desired_start: datetime

@@ -877,59 +877,58 @@ def admin_delete_v2_waitlist(
     return {"ok": True}
 
 
+def business_dashboard_card(db: Session, business: Business) -> dict:
+    appointments = (
+        db.query(Appointment)
+        .filter(Appointment.business_id == business.id)
+        .order_by(Appointment.start_time.asc())
+        .limit(200)
+        .all()
+    )
+    waitlists = (
+        db.query(BusinessWaitlistRequest)
+        .filter(BusinessWaitlistRequest.business_id == business.id)
+        .order_by(BusinessWaitlistRequest.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return {
+        **serialize_business(business),
+        "services": [
+            serialize_service(service)
+            for service in db.query(Service).filter(Service.business_id == business.id).all()
+        ],
+        "resources": [
+            serialize_resource(resource)
+            for resource in db.query(Resource).filter(Resource.business_id == business.id).all()
+        ],
+        "staff": [
+            serialize_staff(staff)
+            for staff in db.query(Staff).filter(Staff.business_id == business.id).all()
+        ],
+        "appointments": [serialize_appointment(db, appointment) for appointment in appointments],
+        "waitlists": [
+            {
+                "id": waitlist.id,
+                "customer_name": waitlist.customer_name,
+                "customer_email": waitlist.customer_email,
+                "desired_start": waitlist.desired_start.isoformat(),
+                "desired_end": waitlist.desired_end.isoformat(),
+                "party_size": waitlist.party_size,
+                "status": waitlist.status,
+            }
+            for waitlist in waitlists
+        ],
+    }
+
+
 @router.get("/api/admin/v2/dashboard")
 def admin_v2_dashboard(
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
     businesses = db.query(Business).order_by(Business.name.asc()).all()
-    cards = []
-    for business in businesses:
-        appointments = (
-            db.query(Appointment)
-            .filter(Appointment.business_id == business.id)
-            .order_by(Appointment.start_time.asc())
-            .limit(200)
-            .all()
-        )
-        waitlists = (
-            db.query(BusinessWaitlistRequest)
-            .filter(BusinessWaitlistRequest.business_id == business.id)
-            .order_by(BusinessWaitlistRequest.created_at.desc())
-            .limit(100)
-            .all()
-        )
-        cards.append(
-            {
-                **serialize_business(business),
-                "services": [
-                    serialize_service(service)
-                    for service in db.query(Service).filter(Service.business_id == business.id).all()
-                ],
-                "resources": [
-                    serialize_resource(resource)
-                    for resource in db.query(Resource).filter(Resource.business_id == business.id).all()
-                ],
-                "staff": [
-                    serialize_staff(staff)
-                    for staff in db.query(Staff).filter(Staff.business_id == business.id).all()
-                ],
-                "appointments": [serialize_appointment(db, appointment) for appointment in appointments],
-                "waitlists": [
-                    {
-                        "id": waitlist.id,
-                        "customer_name": waitlist.customer_name,
-                        "customer_email": waitlist.customer_email,
-                        "desired_start": waitlist.desired_start.isoformat(),
-                        "desired_end": waitlist.desired_end.isoformat(),
-                        "party_size": waitlist.party_size,
-                        "status": waitlist.status,
-                    }
-                    for waitlist in waitlists
-                ],
-            }
-        )
-    return {"businesses": cards}
+    return {"businesses": [business_dashboard_card(db, business) for business in businesses]}
 
 
 # ---------------------------------------------------------------------------

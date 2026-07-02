@@ -250,6 +250,28 @@ class AppointmentResource(Base):
     __table_args__ = (UniqueConstraint("appointment_id", "resource_id", name="uq_appointment_resource"),)
 
 
+class BusinessOwner(Base):
+    """Owner account bound to one business; passwordless login via email verification codes."""
+
+    __tablename__ = "business_owners"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id"), index=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class OwnerSession(Base):
+    __tablename__ = "owner_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("business_owners.id"), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class AppointmentClaim(Base):
     """v2 waitlist offer: a freed time window reserved for one waitlister until the TTL expires."""
 

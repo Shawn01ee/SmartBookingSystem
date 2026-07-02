@@ -16,6 +16,7 @@ const TYPE_LABEL = {
 
 function getRoute(pathname = window.location.pathname) {
   if (pathname.startsWith("/admin")) return { name: "admin" };
+  if (pathname.startsWith("/owner")) return { name: "owner" };
   if (pathname.startsWith("/claim/")) return { name: "claim", token: pathname.split("/").pop() };
   if (pathname.startsWith("/pay/")) return { name: "pay", token: pathname.split("/").pop() };
   return { name: "guest" };
@@ -377,6 +378,7 @@ function GuestPage() {
             <button className="nav-link" onClick={() => { setMyData(null); setMyMsg(null); setMyEmail(""); setModal("my_reservations"); }}>내 예약</button>
             <button className="nav-link" onClick={() => openBooking()}>예약</button>
             <button className="nav-link" onClick={openWaitlist}>대기 등록</button>
+            <a className="nav-link" href="/owner">사장님</a>
             <a className="nav-link" href="/admin">관리자</a>
           </div>
         </nav>
@@ -1055,6 +1057,88 @@ function PaymentPage({ token }) {
   );
 }
 
+// ── SHARED: per-business operations section (admin v2 + owner) ──
+function BusinessOpsSection({ b, onApptStatus, onWlDispatch, onWlDelete }) {
+  return (
+    <div className="admin-section">
+      <div className="admin-section-title">
+        {b.name} <span style={{ opacity: 0.6 }}>— {TYPE_LABEL[b.business_type] || b.business_type}</span>
+      </div>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-mid)", fontSize: 15, marginBottom: 14 }}>
+        서비스 {b.services.map(s => `${s.name}(${s.duration_minutes}분)`).join(", ") || "없음"} ·
+        리소스 {b.resources.map(r => r.name).join(", ") || "없음"} ·
+        직원 {b.staff.map(s => s.display_name).join(", ") || "없음"}
+      </div>
+
+      <div className="admin-slot-card">
+        <div className="admin-slot-head">
+          <div><div className="eyebrow">APPOINTMENTS</div><h4>예약 현황</h4></div>
+        </div>
+        {b.appointments.length ? (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead><tr><th>ID</th><th>고객</th><th>서비스</th><th>시간</th><th>인원</th><th>리소스</th><th>보증금</th><th>상태</th><th></th></tr></thead>
+              <tbody>
+                {b.appointments.map(a => (
+                  <tr key={a.id}>
+                    <td>#{a.id}</td>
+                    <td><strong>{a.customer_name}</strong><div className="muted">{a.customer_email}</div></td>
+                    <td>{a.service_name}</td>
+                    <td>{fmtDT(a.start_time)}<div className="muted">~ {formatTime(a.end_time.slice(11))}</div></td>
+                    <td>{a.party_size ? `${a.party_size}명` : "-"}</td>
+                    <td>{a.resources.join(", ") || "-"}</td>
+                    <td>{a.deposit_required ? <StatusBadge status={a.deposit_status || "pending"} /> : "-"}</td>
+                    <td><StatusBadge status={a.status} /></td>
+                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {["pending", "confirmed"].includes(a.status) && (
+                        <>
+                          <button className="admin-btn small" onClick={() => onApptStatus(a.id, "completed", "완료")}>완료</button>
+                          <button className="admin-btn small danger" onClick={() => onApptStatus(a.id, "no_show", "노쇼")}>노쇼</button>
+                          <button className="admin-btn small danger" onClick={() => onApptStatus(a.id, "cancelled", "취소")}>취소</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <div style={{ padding: "16px 20px", fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-light)", fontSize: 15 }}>예약 없음</div>}
+      </div>
+
+      {b.waitlists.length > 0 && (
+        <div className="admin-slot-card">
+          <div className="admin-slot-head">
+            <div><div className="eyebrow">WAITLIST</div><h4>대기 요청</h4></div>
+          </div>
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead><tr><th>ID</th><th>고객</th><th>희망 시간</th><th>인원</th><th>상태</th><th></th></tr></thead>
+              <tbody>
+                {b.waitlists.map(w => (
+                  <tr key={w.id}>
+                    <td>#{w.id}</td>
+                    <td><strong>{w.customer_name}</strong><div className="muted">{w.customer_email}</div></td>
+                    <td>{fmtDT(w.desired_start)} – {formatTime(w.desired_end.slice(11))}</td>
+                    <td>{w.party_size ? `${w.party_size}명` : "-"}</td>
+                    <td><StatusBadge status={w.status} /></td>
+                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {["active", "offered"].includes(w.status) && (
+                        <button className="admin-btn small" onClick={() => onWlDispatch(w.id)}>알림 발송</button>
+                      )}
+                      <button className="admin-btn small danger" onClick={() => onWlDelete(w.id)}>삭제</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── ADMIN: v2 BUSINESS OPERATIONS PANEL ─────────────────────
 function AdminV2Panel({ token }) {
   const [data, setData] = useState(null);
@@ -1218,84 +1302,288 @@ function AdminV2Panel({ token }) {
       </div>
 
       {data.businesses.map(b => (
-        <div key={b.id} className="admin-section">
-          <div className="admin-section-title">
-            {b.name} <span style={{ opacity: 0.6 }}>— {TYPE_LABEL[b.business_type] || b.business_type}</span>
-          </div>
-          <div style={{ fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-mid)", fontSize: 15, marginBottom: 14 }}>
-            서비스 {b.services.map(s => `${s.name}(${s.duration_minutes}분)`).join(", ") || "없음"} ·
-            리소스 {b.resources.map(r => r.name).join(", ") || "없음"} ·
-            직원 {b.staff.map(s => s.display_name).join(", ") || "없음"}
-          </div>
-
-          <div className="admin-slot-card">
-            <div className="admin-slot-head">
-              <div><div className="eyebrow">APPOINTMENTS</div><h4>예약 현황</h4></div>
-            </div>
-            {b.appointments.length ? (
-              <div className="admin-table-wrap">
-                <table className="admin-table">
-                  <thead><tr><th>ID</th><th>고객</th><th>서비스</th><th>시간</th><th>인원</th><th>리소스</th><th>보증금</th><th>상태</th><th></th></tr></thead>
-                  <tbody>
-                    {b.appointments.map(a => (
-                      <tr key={a.id}>
-                        <td>#{a.id}</td>
-                        <td><strong>{a.customer_name}</strong><div className="muted">{a.customer_email}</div></td>
-                        <td>{a.service_name}</td>
-                        <td>{fmtDT(a.start_time)}<div className="muted">~ {formatTime(a.end_time.slice(11))}</div></td>
-                        <td>{a.party_size ? `${a.party_size}명` : "-"}</td>
-                        <td>{a.resources.join(", ") || "-"}</td>
-                        <td>{a.deposit_required ? <StatusBadge status={a.deposit_status || "pending"} /> : "-"}</td>
-                        <td><StatusBadge status={a.status} /></td>
-                        <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                          {["pending", "confirmed"].includes(a.status) && (
-                            <>
-                              <button className="admin-btn small" onClick={() => setApptStatus(a.id, "completed", "완료")}>완료</button>
-                              <button className="admin-btn small danger" onClick={() => setApptStatus(a.id, "no_show", "노쇼")}>노쇼</button>
-                              <button className="admin-btn small danger" onClick={() => setApptStatus(a.id, "cancelled", "취소")}>취소</button>
-                            </>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : <div style={{ padding: "16px 20px", fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-light)", fontSize: 15 }}>예약 없음</div>}
-          </div>
-
-          {b.waitlists.length > 0 && (
-            <div className="admin-slot-card">
-              <div className="admin-slot-head">
-                <div><div className="eyebrow">WAITLIST</div><h4>대기 요청</h4></div>
-              </div>
-              <div className="admin-table-wrap">
-                <table className="admin-table">
-                  <thead><tr><th>ID</th><th>고객</th><th>희망 시간</th><th>인원</th><th>상태</th><th></th></tr></thead>
-                  <tbody>
-                    {b.waitlists.map(w => (
-                      <tr key={w.id}>
-                        <td>#{w.id}</td>
-                        <td><strong>{w.customer_name}</strong><div className="muted">{w.customer_email}</div></td>
-                        <td>{fmtDT(w.desired_start)} – {formatTime(w.desired_end.slice(11))}</td>
-                        <td>{w.party_size ? `${w.party_size}명` : "-"}</td>
-                        <td><StatusBadge status={w.status} /></td>
-                        <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                          {["active", "offered"].includes(w.status) && (
-                            <button className="admin-btn small" onClick={() => dispatchWaitlist(w.id)}>알림 발송</button>
-                          )}
-                          <button className="admin-btn small danger" onClick={() => deleteWaitlist(w.id)}>삭제</button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
+        <BusinessOpsSection key={b.id} b={b}
+          onApptStatus={setApptStatus} onWlDispatch={dispatchWaitlist} onWlDelete={deleteWaitlist} />
       ))}
     </>
+  );
+}
+
+// ── OWNER PAGE (business owner register/login + scoped dashboard) ──
+const OWNER_KEY = "smart-booking-owner-token";
+
+function OwnerPage() {
+  const [token, setToken] = useState(() => window.localStorage.getItem(OWNER_KEY) || "");
+  const [mode, setMode] = useState("login"); // login | register
+  const [msg, setMsg] = useState(null);
+
+  // auth form
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [verifiedEmail, setVerifiedEmail] = useState("");
+  const [bizName, setBizName] = useState("");
+  const [bizType, setBizType] = useState("hair_salon");
+  const [ownerName, setOwnerName] = useState("");
+
+  // dashboard
+  const [dash, setDash] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [serviceForm, setServiceForm] = useState({ name: "", duration_minutes: "60", buffer_minutes: "10", price_cents: "" });
+  const [resourceForm, setResourceForm] = useState({ name: "", resource_type: "chair", capacity: "" });
+  const [staffForm, setStaffForm] = useState({ display_name: "", role: "" });
+
+  const authed = { headers: { "X-Owner-Token": token } };
+
+  function dropSession() {
+    window.localStorage.removeItem(OWNER_KEY);
+    setToken(""); setDash(null);
+  }
+
+  async function refresh(nextMsg) {
+    if (!token) return;
+    setLoading(true);
+    try {
+      const d = await apiFetch("/api/owner/dashboard", authed);
+      setDash(d);
+      setMsg(nextMsg || null);
+    } catch (e) {
+      setMsg({ kind: "error", text: e.message });
+      if (e.message.includes("로그인") || e.message.includes("session")) dropSession();
+    } finally { setLoading(false); }
+  }
+
+  useEffect(() => { refresh(); }, [token]);
+
+  async function requestCode() {
+    const n = normalizeEmail(email);
+    if (!n) { setMsg({ kind: "error", text: "이메일을 입력해 주세요." }); return; }
+    setMsg(null);
+    try {
+      await apiFetch("/api/public/email-verifications/request", { method: "POST", body: JSON.stringify({ email: n }) });
+      setMsg({ kind: "info", text: "인증번호를 이메일로 보냈습니다." });
+    } catch (e) { setMsg({ kind: "error", text: e.message }); }
+  }
+
+  async function confirmCode() {
+    const n = normalizeEmail(email);
+    if (!n || !code.trim()) { setMsg({ kind: "error", text: "이메일과 인증번호를 입력해 주세요." }); return; }
+    setMsg(null);
+    try {
+      await apiFetch("/api/public/email-verifications/confirm", { method: "POST", body: JSON.stringify({ email: n, code: code.trim() }) });
+      setVerifiedEmail(n);
+      setMsg({ kind: "info", text: "인증이 완료되었습니다." });
+    } catch (e) { setMsg({ kind: "error", text: e.message }); }
+  }
+
+  async function submitAuth(e) {
+    e.preventDefault();
+    const n = normalizeEmail(email);
+    if (verifiedEmail !== n) { setMsg({ kind: "error", text: "이메일 인증을 완료해 주세요." }); return; }
+    setMsg(null);
+    try {
+      const result = mode === "login"
+        ? await apiFetch("/api/public/owner/login", { method: "POST", body: JSON.stringify({ email: n }) })
+        : await apiFetch("/api/public/owner/register", { method: "POST", body: JSON.stringify({
+            business_name: bizName, business_type: bizType, owner_name: ownerName, email: n,
+          }) });
+      window.localStorage.setItem(OWNER_KEY, result.token);
+      setToken(result.token);
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+
+  async function logout() {
+    try { await apiFetch("/api/owner/logout", { method: "POST", ...authed }); } catch (_) {}
+    dropSession(); setMsg(null);
+  }
+
+  async function apptStatus(id, status, label) {
+    if ((status === "cancelled" || status === "no_show") && !confirm(`예약 #${id}을(를) ${label} 처리하시겠습니까?`)) return;
+    try {
+      const r = await apiFetch(`/api/owner/appointments/${id}/status`, { method: "POST", body: JSON.stringify({ status }), ...authed });
+      const dispatched = r.dispatch && r.dispatch.claim_token;
+      await refresh({ kind: "info", text: `예약 #${id} ${label} 처리 완료.${dispatched ? " 대기자에게 예약 가능 알림을 발송했습니다." : ""}` });
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+  async function wlDispatch(id) {
+    try {
+      const r = await apiFetch(`/api/owner/waitlist/${id}/dispatch`, { method: "POST", ...authed });
+      await refresh(r.ok
+        ? { kind: "info", text: `대기 #${id}에게 예약 가능 알림 발송 완료.` }
+        : { kind: "error", text: `발송 실패: ${r.reason || "unknown"}` });
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+  async function wlDelete(id) {
+    if (!confirm(`대기 요청 #${id}을(를) 삭제하시겠습니까?`)) return;
+    try {
+      await apiFetch(`/api/owner/waitlist/${id}`, { method: "DELETE", ...authed });
+      await refresh({ kind: "info", text: "대기 요청 삭제 완료." });
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+  async function submitService(e) {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/owner/services", { method: "POST", body: JSON.stringify({
+        name: serviceForm.name,
+        duration_minutes: Number(serviceForm.duration_minutes),
+        buffer_minutes: Number(serviceForm.buffer_minutes || 0),
+        price_cents: serviceForm.price_cents ? Number(serviceForm.price_cents) : null,
+      }), ...authed });
+      setServiceForm(c => ({ ...c, name: "", price_cents: "" }));
+      await refresh({ kind: "info", text: "서비스 추가 완료." });
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+  async function submitResource(e) {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/owner/resources", { method: "POST", body: JSON.stringify({
+        name: resourceForm.name,
+        resource_type: resourceForm.resource_type,
+        capacity: resourceForm.capacity ? Number(resourceForm.capacity) : null,
+      }), ...authed });
+      setResourceForm(c => ({ ...c, name: "", capacity: "" }));
+      await refresh({ kind: "info", text: "리소스 추가 완료." });
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+  async function submitStaff(e) {
+    e.preventDefault();
+    try {
+      await apiFetch("/api/owner/staff", { method: "POST", body: JSON.stringify({
+        display_name: staffForm.display_name, role: staffForm.role || null,
+      }), ...authed });
+      setStaffForm({ display_name: "", role: "" });
+      await refresh({ kind: "info", text: "직원 추가 완료." });
+    } catch (err) { setMsg({ kind: "error", text: err.message }); }
+  }
+
+  if (!token) {
+    const verified = verifiedEmail && verifiedEmail === normalizeEmail(email);
+    const canSubmit = verified && (mode === "login" || (bizName.length >= 2 && ownerName));
+    return (
+      <div className="admin-login-wrap">
+        <div className="admin-login-card">
+          <div className="title">{mode === "login" ? "사장님 로그인" : "업장 등록"}</div>
+          <div className="sub">BUSINESS OWNER</div>
+          <div style={{ display: "flex", gap: 8, margin: "14px 0" }}>
+            <button type="button" className={`admin-btn ${mode === "login" ? "" : "ghost"}`} onClick={() => { setMode("login"); setMsg(null); }}>로그인</button>
+            <button type="button" className={`admin-btn ${mode === "register" ? "" : "ghost"}`} onClick={() => { setMode("register"); setMsg(null); }}>업장 등록</button>
+          </div>
+          {msg && <div className={`luxury-msg ${msg.kind}`}>{msg.text}</div>}
+          <form onSubmit={submitAuth}>
+            {mode === "register" && (
+              <>
+                <div className="admin-field">
+                  <label>업장 이름</label>
+                  <input value={bizName} onChange={e => setBizName(e.target.value)} placeholder="예: 아뜰리에 헤어" />
+                </div>
+                <div className="admin-field">
+                  <label>업종</label>
+                  <select value={bizType} onChange={e => setBizType(e.target.value)}>
+                    {Object.entries(TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                  </select>
+                </div>
+                <div className="admin-field">
+                  <label>사장님 이름</label>
+                  <input value={ownerName} onChange={e => setOwnerName(e.target.value)} placeholder="홍길동" />
+                </div>
+              </>
+            )}
+            <div className="admin-field">
+              <label>이메일</label>
+              <input id="owner-email" type="email" value={email}
+                onChange={e => {
+                  setEmail(e.target.value);
+                  if (verifiedEmail && verifiedEmail !== normalizeEmail(e.target.value)) setVerifiedEmail("");
+                }}
+                placeholder="owner@example.com" />
+            </div>
+            <div className="admin-field">
+              <label>인증번호</label>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input id="owner-code" value={code} onChange={e => setCode(e.target.value)} placeholder="6자리 코드" style={{ flex: 1 }} />
+                <button type="button" className="admin-btn small" id="owner-send-code" onClick={requestCode}>코드 보내기</button>
+                <button type="button" className="admin-btn small" id="owner-verify-code" onClick={confirmCode}>확인</button>
+              </div>
+              <div className={`verify-badge ${verified ? "done" : "pending"}`} style={{ marginTop: 8, width: "fit-content" }}>
+                {verified ? "인증 완료" : "인증 필요"}
+              </div>
+            </div>
+            <button className="admin-btn" type="submit" disabled={!canSubmit} style={{ width: "100%", marginTop: 16 }}>
+              {mode === "login" ? "로그인" : "업장 등록하기"}
+            </button>
+          </form>
+          <a href="/" style={{ display: "block", marginTop: 16, fontFamily: "'Cormorant SC', serif", fontSize: 11, letterSpacing: "0.2em", color: "var(--sepia-mid)" }}>← 홈으로</a>
+        </div>
+      </div>
+    );
+  }
+
+  const b = dash?.business;
+  return (
+    <div className="admin-shell">
+      <nav className="admin-nav">
+        <span className="admin-brand">
+          {b ? `${b.name} — ${TYPE_LABEL[b.business_type] || b.business_type}` : "Smart Booking — Owner"}
+        </span>
+        <div className="admin-nav-right">
+          <button className="admin-btn ghost" onClick={() => window.location.href = "/"}>홈으로</button>
+          <button className="admin-btn ghost" onClick={logout}>로그아웃</button>
+        </div>
+      </nav>
+      <div className="admin-main">
+        {msg && <div className={`luxury-msg ${msg.kind}`} style={{ marginBottom: 24 }}>{msg.text}</div>}
+        {loading && !dash && (
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-light)", fontSize: 18 }}>불러오는 중...</div>
+        )}
+        {b && (
+          <>
+            <div className="admin-stats">
+              {[
+                ["Appointments", b.appointments.length],
+                ["Active Waitlists", b.waitlists.filter(w => ["active", "offered"].includes(w.status)).length],
+                ["No-shows", b.appointments.filter(a => a.status === "no_show").length],
+                ["Services", b.services.length],
+              ].map(([l, v]) => (
+                <div key={l} className="admin-stat"><div className="admin-stat-val">{v}</div><div className="admin-stat-lbl">{l}</div></div>
+              ))}
+            </div>
+
+            <div className="admin-section">
+              <div className="admin-section-title">업장 설정</div>
+              <div className="admin-grid-3">
+                <form className="admin-card" onSubmit={submitService}>
+                  <h4>서비스 추가</h4>
+                  <div className="admin-field"><label>이름</label><input value={serviceForm.name} onChange={e => setServiceForm(c => ({ ...c, name: e.target.value }))} placeholder="예: Men's Cut" /></div>
+                  <div className="admin-field"><label>소요 시간 (분)</label><input type="number" min="5" value={serviceForm.duration_minutes} onChange={e => setServiceForm(c => ({ ...c, duration_minutes: e.target.value }))} /></div>
+                  <div className="admin-field"><label>버퍼 (분)</label><input type="number" min="0" value={serviceForm.buffer_minutes} onChange={e => setServiceForm(c => ({ ...c, buffer_minutes: e.target.value }))} /></div>
+                  <div className="admin-field"><label>가격 (원, 선택)</label><input type="number" min="0" value={serviceForm.price_cents} onChange={e => setServiceForm(c => ({ ...c, price_cents: e.target.value }))} /></div>
+                  <button className="admin-btn" type="submit">추가</button>
+                </form>
+                <form className="admin-card" onSubmit={submitResource}>
+                  <h4>리소스 추가</h4>
+                  <div className="admin-field"><label>이름</label><input value={resourceForm.name} onChange={e => setResourceForm(c => ({ ...c, name: e.target.value }))} placeholder="예: Chair 1" /></div>
+                  <div className="admin-field"><label>종류</label>
+                    <select value={resourceForm.resource_type} onChange={e => setResourceForm(c => ({ ...c, resource_type: e.target.value }))}>
+                      {["table", "chair", "room", "station", "staff_member", "equipment", "other"].map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                  <div className="admin-field"><label>수용 인원 (레스토랑용)</label><input type="number" min="1" value={resourceForm.capacity} onChange={e => setResourceForm(c => ({ ...c, capacity: e.target.value }))} /></div>
+                  <button className="admin-btn" type="submit">추가</button>
+                </form>
+                <form className="admin-card" onSubmit={submitStaff}>
+                  <h4>직원 추가</h4>
+                  <div className="admin-field"><label>이름</label><input value={staffForm.display_name} onChange={e => setStaffForm(c => ({ ...c, display_name: e.target.value }))} /></div>
+                  <div className="admin-field"><label>역할</label><input value={staffForm.role} onChange={e => setStaffForm(c => ({ ...c, role: e.target.value }))} placeholder="예: designer" /></div>
+                  <button className="admin-btn" type="submit">추가</button>
+                </form>
+              </div>
+            </div>
+
+            <BusinessOpsSection b={b}
+              onApptStatus={apptStatus} onWlDispatch={wlDispatch} onWlDelete={wlDelete} />
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1637,6 +1925,7 @@ function AdminPage() {
 export default function App() {
   const route = getRoute();
   if (route.name === "admin") return <AdminPage />;
+  if (route.name === "owner") return <OwnerPage />;
   if (route.name === "claim") return <ClaimPage token={route.token} />;
   if (route.name === "pay") return <PaymentPage token={route.token} />;
   return <GuestPage />;

@@ -72,7 +72,23 @@ conflict ⇔ new_start < existing_end AND new_end > existing_start
 | GET | `/my-appointments?email=` | 내 예약/대기 조회 |
 | POST | `/email-verifications/request` · `/confirm` | 이메일 인증 |
 
-### Admin (`X-Admin-Token` 헤더 필요)
+### Owner — 사장님 계정 (`X-Owner-Token` 헤더)
+
+업장 등록과 로그인 모두 **비밀번호 없이 이메일 인증 코드**로 처리됩니다 (cashcow 방식). 등록/로그인 성공 시 세션 토큰이 발급되고(기본 7일), 모든 `/api/owner/*` 엔드포인트는 **본인 업장 데이터만** 접근합니다.
+
+| Method | Path | 설명 |
+|---|---|---|
+| POST | `/api/public/owner/register` | 업장 등록 (이메일 인증 필요) → Business + 계정 + 세션 발급 |
+| POST | `/api/public/owner/login` | 이메일 인증 후 로그인 → 세션 발급 |
+| GET | `/api/owner/me` · `/api/owner/dashboard` | 내 계정 · 내 업장 스냅샷 |
+| POST | `/api/owner/services` · `/resources` · `/staff` | 내 업장 설정 |
+| POST | `/api/owner/appointments/{id}/status` | 예약 상태 변경 (취소/노쇼 시 대기자 오퍼 자동 발송) |
+| POST · DELETE | `/api/owner/waitlist/{id}/dispatch` · `/api/owner/waitlist/{id}` | 대기 오퍼 발송 · 삭제 |
+| POST | `/api/owner/logout` | 세션 종료 |
+
+사장님 대시보드 UI: `/owner` (데모 계정: `mosu.owner@example.com`, `atelier.owner@example.com`, `muse.owner@example.com` — 콘솔에 출력되는 인증 코드로 로그인)
+
+### Admin — 플랫폼 관리자 (`X-Admin-Token` 헤더 필요)
 | Method | Path | 설명 |
 |---|---|---|
 | POST | `/api/admin/businesses` | 비즈니스 생성 |
@@ -124,6 +140,7 @@ npm run dev
 | `DEPOSIT_PER_PERSON` | `100000` | 인당 보증금 (원) |
 | `CLAIM_TTL_SECONDS` | `180` | 대기 오퍼 유효 시간 (초) |
 | `PAYMENT_TTL_SECONDS` | `600` | 결제 유효 시간 (초) |
+| `OWNER_SESSION_TTL_SECONDS` | `604800` | 사장님 로그인 세션 유효 시간 (초, 기본 7일) |
 | `SMTP_HOST` / `SMTP_*` | — | SMTP 설정 (생략 시 콘솔 출력) |
 
 ---
@@ -134,6 +151,7 @@ npm run dev
 app/
   main.py              # FastAPI 앱 · v1 라우터 · 시드 · 슬롯 롤링
   routes_v2.py         # v2 라우터 · 시간 충돌 검사 · 리소스 배정 · v2 시드
+  routes_owner.py      # 사장님 계정: 이메일 코드 등록/로그인 · 업장 스코프 API
   engine.py            # v1 대기열 디스패치 · TTL 만료
   table_assignment.py  # v1 테이블 조합 알고리즘
   models.py            # SQLAlchemy 모델 (v1 + v2)

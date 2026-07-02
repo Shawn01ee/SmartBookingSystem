@@ -47,6 +47,7 @@ from .schemas import (
     TableCreate,
     WaitlistCreate,
 )
+from .routes_owner import router as owner_router, seed_demo_owners
 from .routes_v2 import expire_v2_claims, router as v2_router, seed_v2_demo_data
 from .table_assignment import refresh_slot_open_state
 
@@ -69,6 +70,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(v2_router)
+app.include_router(owner_router)
 
 
 def get_db():
@@ -326,6 +328,7 @@ def on_startup() -> None:
     try:
         seed_demo_data(db)
         seed_v2_demo_data(db)
+        seed_demo_owners(db)
         sync_all_slot_open_states(db)
     finally:
         db.close()
@@ -899,6 +902,11 @@ def index() -> FileResponse:
 
 @app.get("/admin")
 def admin_page() -> FileResponse:
+    return spa()
+
+
+@app.get("/owner")
+def owner_page() -> FileResponse:
     return spa()
 
 
