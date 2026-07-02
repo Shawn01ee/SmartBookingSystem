@@ -112,7 +112,14 @@ def confirm_email_verification(db: Session, email: str, code: str) -> dict:
         return {"ok": False, "reason": "verification_not_found"}
     if verification.status != "pending":
         if verification.status == "verified":
-            return {"ok": True, "already_verified": True}
+            # Re-confirm is only idempotent for the client that knows the code;
+            # otherwise anyone knowing the email could fetch the session token.
+            if verification.code != code.strip():
+                return {"ok": False, "reason": "verification_code_mismatch"}
+            if not verification.session_token:
+                verification.session_token = secrets.token_urlsafe(24)
+                db.commit()
+            return {"ok": True, "already_verified": True, "verification_token": verification.session_token}
         return {"ok": False, "reason": f"verification_not_pending:{verification.status}"}
     if verification.expires_at < utcnow():
         verification.status = "expired"
@@ -123,17 +130,26 @@ def confirm_email_verification(db: Session, email: str, code: str) -> dict:
 
     verification.status = "verified"
     verification.verified_at = utcnow()
+    verification.session_token = secrets.token_urlsafe(24)
     db.commit()
-    return {"ok": True, "verified_at": verification.verified_at}
+    return {"ok": True, "verified_at": verification.verified_at, "verification_token": verification.session_token}
 
 
-def has_recent_email_verification(db: Session, email: str) -> bool:
+def verify_email_session(db: Session, email: str, verification_token: str | None) -> bool:
+    """True only when this client holds the token issued at code confirmation.
+
+    Knowing an email address alone is not enough — the caller must present the
+    session_token returned by confirm_email_verification within the TTL.
+    """
+    if not verification_token:
+        return False
     normalized_email = normalize_email(email)
     verification = (
         db.query(EmailVerification)
         .filter(
             EmailVerification.email == normalized_email,
             EmailVerification.status == "verified",
+            EmailVerification.session_token == verification_token,
             EmailVerification.verified_at.is_not(None),
         )
         .order_by(EmailVerification.verified_at.desc())

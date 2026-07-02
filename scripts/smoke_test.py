@@ -56,6 +56,7 @@ def main() -> None:
             "/api/public/email-verifications/confirm",
             json={"email": reservation_email, "code": reservation_verification.code},
         )
+        reservation_token = reservation_verification_confirm.json()["verification_token"]
         print("\nreservation_verification_confirm")
         print(reservation_verification_confirm.status_code, reservation_verification_confirm.json())
     finally:
@@ -69,6 +70,7 @@ def main() -> None:
             "guest_name": "Smoke Reservation",
             "guest_email": reservation_email,
             "phone_number": reservation_phone,
+            "verification_token": reservation_token,
         },
     ).json()
     print("\nreservation")
@@ -86,6 +88,7 @@ def main() -> None:
             "guest_name": "Smoke Reservation",
             "guest_email": reservation_email,
             "phone_number": reservation_phone,
+            "verification_token": reservation_token,
         },
     )
     print("\nduplicate_reservation")
@@ -104,6 +107,7 @@ def main() -> None:
             "/api/public/email-verifications/confirm",
             json={"email": waitlist_email, "code": waitlist_verification.code},
         )
+        waitlist_token = waitlist_verification_confirm.json()["verification_token"]
         print("\nwaitlist_verification_confirm")
         print(waitlist_verification_confirm.status_code, waitlist_verification_confirm.json())
     finally:
@@ -120,6 +124,7 @@ def main() -> None:
             "guest_email": waitlist_email,
             "phone_number": waitlist_phone,
             "notes": "window if possible",
+            "verification_token": waitlist_token,
         },
     ).json()
     print("\nwaitlist")
@@ -136,6 +141,7 @@ def main() -> None:
             "guest_email": waitlist_email,
             "phone_number": waitlist_phone,
             "notes": "window if possible",
+            "verification_token": waitlist_token,
         },
     )
     print("\nduplicate_waitlist")

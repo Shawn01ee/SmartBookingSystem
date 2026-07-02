@@ -135,7 +135,8 @@ npm run dev
 | 변수 | 기본값 | 설명 |
 |------|--------|------|
 | `DATABASE_URL` | SQLite | Neon PostgreSQL 연결 문자열 |
-| `ADMIN_TOKEN` | `admin123` | 관리자 인증 토큰 |
+| `ADMIN_TOKEN` | `admin123` (로컬 전용) | 관리자 인증 토큰 — **프로덕션(Vercel)에서는 미설정 시 앱이 기동하지 않음** |
+| `ALLOWED_ORIGINS` | — | 프로덕션 CORS 추가 허용 origin (콤마 구분) |
 | `APP_BASE_URL` | `http://127.0.0.1:8000` | 클레임 이메일 링크 base URL |
 | `DEPOSIT_PER_PERSON` | `100000` | 인당 보증금 (원) |
 | `CLAIM_TTL_SECONDS` | `180` | 대기 오퍼 유효 시간 (초) |

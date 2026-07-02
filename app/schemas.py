@@ -47,6 +47,7 @@ class ReservationCreate(BaseModel):
     guest_name: str = Field(min_length=1, max_length=120)
     guest_email: EmailStr
     phone_number: str = Field(min_length=8, max_length=32)
+    verification_token: str = Field(min_length=10, max_length=64)
 
 
 class WaitlistCreate(BaseModel):
@@ -58,6 +59,7 @@ class WaitlistCreate(BaseModel):
     guest_email: EmailStr
     phone_number: str = Field(min_length=8, max_length=32)
     notes: str | None = Field(default=None, max_length=1000)
+    verification_token: str = Field(min_length=10, max_length=64)
 
 
 class EmailVerificationRequestIn(BaseModel):
@@ -179,6 +181,7 @@ class AppointmentCreate(BaseModel):
     customer_email: EmailStr
     phone_number: str | None = Field(default=None, min_length=8, max_length=32)
     notes: str | None = Field(default=None, max_length=1000)
+    verification_token: str = Field(min_length=10, max_length=64)
 
 
 class AppointmentOut(BaseModel):
@@ -206,13 +209,16 @@ class OwnerRegisterIn(BaseModel):
     owner_name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     timezone: str = Field(default="Australia/Melbourne", max_length=80)
+    verification_token: str = Field(min_length=10, max_length=64)
 
 
 class OwnerLoginIn(BaseModel):
     email: EmailStr
+    verification_token: str = Field(min_length=10, max_length=64)
 
 
 class BusinessWaitlistCreate(BaseModel):
+    verification_token: str = Field(min_length=10, max_length=64)
     service_id: int | None = None
     desired_start: datetime
     desired_end: datetime

@@ -106,6 +106,9 @@ class EmailVerification(Base):
     email: Mapped[str] = mapped_column(String(255), index=True)
     code: Mapped[str] = mapped_column(String(16))
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    # Opaque token returned to the client that confirmed the code; proves this
+    # client (not just anyone who knows the email) completed verification.
+    session_token: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

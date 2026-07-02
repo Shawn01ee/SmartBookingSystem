@@ -108,6 +108,15 @@ In dev, Vite proxies `/api/*` to port 8000 and serves the React app on port 5173
 | `DEPOSIT_PER_PERSON` | `5000` | Mock deposit amount (KRW) |
 | `SMTP_*` | — | SMTP config; omit for console email output |
 
+### Security model
+- **Admin token**: `ADMIN_TOKENS` (config.py). Production (Vercel) refuses to boot unless `ADMIN_TOKEN` env is set; the `admin123` default and `DEV_FALLBACK_ADMIN_TOKEN` exist only in local dev.
+- **Email verification tokens**: confirming a 6-digit code returns a `verification_token` (stored on the EmailVerification row). All public create endpoints (v1 reservations/waitlist, v2 appointments/waitlist, owner register/login) and lookup endpoints (`my-appointments`, `my-reservations`, `booked-slots`) require email + this token — knowing an email alone grants nothing. Re-confirming only returns the token when the code matches.
+- **Owner sessions**: only SHA-256 hashes stored in DB; raw token returned once to the client.
+- **Public staff API** returns id/display_name/role only (`serialize_staff_public`); contact details are owner/admin-only.
+- **Booking races**: `create_appointment` / claim accept take a `FOR UPDATE` row lock on the chosen resource and re-check the window before insert (no-op on SQLite, effective on Postgres).
+- **HTTP**: CORS restricted (`ALLOWED_ORIGINS` env adds extras in prod), OpenAPI docs disabled on Vercel, security headers incl. CSP set by middleware in main.py.
+- **Emailer**: without SMTP config, prod fails closed (no codes/links in logs); dev prints to console.
+
 ### Owner accounts (`app/routes_owner.py`)
 Three auth tiers: guests (email verification per booking), **business owners** (`X-Owner-Token`), platform admin (`X-Admin-Token`).
 - Register/login are passwordless: both require a recent email verification (same 6-digit code flow guests use), then issue an opaque `OwnerSession` token (TTL `OWNER_SESSION_TTL_SECONDS`, default 7 days)

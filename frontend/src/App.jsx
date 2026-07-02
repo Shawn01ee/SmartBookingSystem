@@ -109,6 +109,7 @@ function GuestPage() {
   const [guestEmail, setGuestEmail] = useState("");
   const [verCode, setVerCode] = useState("");
   const [verifiedEmail, setVerifiedEmail] = useState("");
+  const [verToken, setVerToken] = useState("");
   const [verMsg, setVerMsg] = useState(null);
 
   // success
@@ -116,8 +117,11 @@ function GuestPage() {
   const [booking, setBooking] = useState(null);
   const [modalMsg, setModalMsg] = useState(null);
 
-  // my appointments
+  // my appointments (lookup requires email verification too)
   const [myEmail, setMyEmail] = useState("");
+  const [myCode, setMyCode] = useState("");
+  const [myVerifiedEmail, setMyVerifiedEmail] = useState("");
+  const [myVerToken, setMyVerToken] = useState("");
   const [myData, setMyData] = useState(null);
   const [myLoading, setMyLoading] = useState(false);
   const [myMsg, setMyMsg] = useState(null);
@@ -133,6 +137,7 @@ function GuestPage() {
   const [waitNotes, setWaitNotes] = useState("");
   const [waitVerCode, setWaitVerCode] = useState("");
   const [waitVerifiedEmail, setWaitVerifiedEmail] = useState("");
+  const [waitVerToken, setWaitVerToken] = useState("");
   const [waitVerMsg, setWaitVerMsg] = useState(null);
   const [waitMsg, setWaitMsg] = useState(null);
   const [waitServiceId, setWaitServiceId] = useState("");
@@ -209,7 +214,10 @@ function GuestPage() {
     setSelDay(days[0]);
   }
   function openWaitlist() { setModal("waitlist"); setWaitMsg(null); setWaitVerMsg(null); }
-  function closeModal() { setModal(null); setModalMsg(null); setMyData(null); setMyMsg(null); setMyEmail(""); }
+  function closeModal() {
+    setModal(null); setModalMsg(null);
+    setMyData(null); setMyMsg(null); setMyEmail(""); setMyCode(""); setMyVerifiedEmail(""); setMyVerToken("");
+  }
 
   async function requestCode(email, setMsg) {
     const n = normalizeEmail(email);
@@ -223,16 +231,17 @@ function GuestPage() {
     } catch (e) { setMsg({ kind: "error", text: e.message }); }
   }
 
-  async function confirmCode(email, code, setVerified, setMsg) {
+  async function confirmCode(email, code, setVerified, setMsg, setToken) {
     const n = normalizeEmail(email);
     if (!n) { setMsg({ kind: "error", text: "이메일을 입력해 주세요." }); return false; }
     if (!code.trim()) { setMsg({ kind: "error", text: "인증번호를 입력해 주세요." }); return false; }
     setMsg(null);
     try {
-      await apiFetch("/api/public/email-verifications/confirm", {
+      const result = await apiFetch("/api/public/email-verifications/confirm", {
         method: "POST", body: JSON.stringify({ email: n, code: code.trim() }),
       });
       setVerified(n);
+      setToken(result.verification_token || "");
       setMsg({ kind: "info", text: "인증이 완료되었습니다." });
       return true;
     } catch (e) { setMsg({ kind: "error", text: e.message }); return false; }
@@ -253,6 +262,7 @@ function GuestPage() {
           customer_name: guestName,
           customer_email: guestEmail,
           phone_number: guestPhone,
+          verification_token: verToken,
         })},
       );
       if (!result.ok && result.status === "waitlist_recommended") {
@@ -289,6 +299,7 @@ function GuestPage() {
           customer_name: guestName,
           customer_email: guestEmail,
           phone_number: guestPhone,
+          verification_token: verToken,
         })},
       );
       setBooking({
@@ -323,6 +334,7 @@ function GuestPage() {
           customer_email: waitEmail,
           phone_number: waitPhone,
           notes: waitNotes || null,
+          verification_token: waitVerToken,
         })},
       );
       setWaitMsg({ kind: "info", text: `대기 등록 완료. 요청 번호 #${result.waitlist_id}` });
@@ -332,9 +344,12 @@ function GuestPage() {
   async function fetchMyAppointments() {
     const n = normalizeEmail(myEmail);
     if (!n) { setMyMsg({ kind: "error", text: "이메일을 입력해 주세요." }); return; }
+    if (myVerifiedEmail !== n || !myVerToken) {
+      setMyMsg({ kind: "error", text: "조회 전 이메일 인증을 완료해 주세요." }); return;
+    }
     setMyLoading(true); setMyMsg(null); setMyData(null);
     try {
-      const data = await apiFetch(`/api/public/my-appointments?email=${encodeURIComponent(n)}`);
+      const data = await apiFetch(`/api/public/my-appointments?email=${encodeURIComponent(n)}&verification_token=${encodeURIComponent(myVerToken)}`);
       setMyData(data);
       if (!data.appointments.length && !data.waitlists.length) {
         setMyMsg({ kind: "info", text: "해당 이메일로 등록된 예약 내역이 없습니다." });
@@ -564,7 +579,7 @@ function GuestPage() {
                             onClick={() => requestCode(guestEmail, setVerMsg)}>코드 보내기</button>
                           <button className="verify-btn" type="button"
                             id="reservation-verify-code"
-                            onClick={() => confirmCode(guestEmail, verCode, setVerifiedEmail, setVerMsg)}>코드 확인</button>
+                            onClick={() => confirmCode(guestEmail, verCode, setVerifiedEmail, setVerMsg, setVerToken)}>코드 확인</button>
                         </div>
                         {verMsg && <div className={`verify-msg ${verMsg.kind}`}>{verMsg.text}</div>}
                         <div className={`verify-badge ${verifiedEmail && verifiedEmail === normalizeEmail(guestEmail) ? "done" : "pending"}`}
@@ -684,9 +699,27 @@ function GuestPage() {
                     <label>이메일</label>
                     <div className="info-field" style={{ margin: 0 }}>
                       <input type="email" value={myEmail}
-                        onChange={e => setMyEmail(e.target.value)}
-                        onKeyDown={e => e.key === "Enter" && fetchMyAppointments()}
+                        onChange={e => {
+                          setMyEmail(e.target.value);
+                          if (myVerifiedEmail && myVerifiedEmail !== normalizeEmail(e.target.value)) {
+                            setMyVerifiedEmail(""); setMyVerToken("");
+                          }
+                        }}
                         placeholder="name@example.com" />
+                    </div>
+                  </div>
+                  <div className="info-field full">
+                    <label>인증번호</label>
+                    <div className="verify-row">
+                      <div className="info-field" style={{ margin: 0 }}>
+                        <input value={myCode} onChange={e => setMyCode(e.target.value)} placeholder="6자리 코드" />
+                      </div>
+                      <button className="verify-btn" type="button" onClick={() => requestCode(myEmail, setMyMsg)}>코드 보내기</button>
+                      <button className="verify-btn" type="button" onClick={() => confirmCode(myEmail, myCode, setMyVerifiedEmail, setMyMsg, setMyVerToken)}>코드 확인</button>
+                    </div>
+                    <div className={`verify-badge ${myVerifiedEmail && myVerifiedEmail === normalizeEmail(myEmail) ? "done" : "pending"}`}
+                      style={{ marginTop: 8, width: "fit-content" }}>
+                      {myVerifiedEmail && myVerifiedEmail === normalizeEmail(myEmail) ? "인증 완료" : "인증 필요"}
                     </div>
                   </div>
                 </div>
@@ -861,7 +894,7 @@ function GuestPage() {
                         <input value={waitVerCode} onChange={e => setWaitVerCode(e.target.value)} placeholder="6자리 코드" />
                       </div>
                       <button className="verify-btn" type="button" onClick={() => requestCode(waitEmail, setWaitVerMsg)}>코드 보내기</button>
-                      <button className="verify-btn" type="button" onClick={() => confirmCode(waitEmail, waitVerCode, setWaitVerifiedEmail, setWaitVerMsg)}>코드 확인</button>
+                      <button className="verify-btn" type="button" onClick={() => confirmCode(waitEmail, waitVerCode, setWaitVerifiedEmail, setWaitVerMsg, setWaitVerToken)}>코드 확인</button>
                     </div>
                     {waitVerMsg && <div className={`verify-msg ${waitVerMsg.kind}`}>{waitVerMsg.text}</div>}
                     <div className={`verify-badge ${waitVerifiedEmail && waitVerifiedEmail === normalizeEmail(waitEmail) ? "done" : "pending"}`}
@@ -1321,6 +1354,7 @@ function OwnerPage() {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [verifiedEmail, setVerifiedEmail] = useState("");
+  const [verToken, setVerToken] = useState("");
   const [bizName, setBizName] = useState("");
   const [bizType, setBizType] = useState("hair_salon");
   const [ownerName, setOwnerName] = useState("");
@@ -1369,8 +1403,9 @@ function OwnerPage() {
     if (!n || !code.trim()) { setMsg({ kind: "error", text: "이메일과 인증번호를 입력해 주세요." }); return; }
     setMsg(null);
     try {
-      await apiFetch("/api/public/email-verifications/confirm", { method: "POST", body: JSON.stringify({ email: n, code: code.trim() }) });
+      const result = await apiFetch("/api/public/email-verifications/confirm", { method: "POST", body: JSON.stringify({ email: n, code: code.trim() }) });
       setVerifiedEmail(n);
+      setVerToken(result.verification_token || "");
       setMsg({ kind: "info", text: "인증이 완료되었습니다." });
     } catch (e) { setMsg({ kind: "error", text: e.message }); }
   }
@@ -1382,9 +1417,10 @@ function OwnerPage() {
     setMsg(null);
     try {
       const result = mode === "login"
-        ? await apiFetch("/api/public/owner/login", { method: "POST", body: JSON.stringify({ email: n }) })
+        ? await apiFetch("/api/public/owner/login", { method: "POST", body: JSON.stringify({ email: n, verification_token: verToken }) })
         : await apiFetch("/api/public/owner/register", { method: "POST", body: JSON.stringify({
             business_name: bizName, business_type: bizType, owner_name: ownerName, email: n,
+            verification_token: verToken,
           }) });
       window.localStorage.setItem(OWNER_KEY, result.token);
       setToken(result.token);
@@ -1492,7 +1528,7 @@ function OwnerPage() {
               <input id="owner-email" type="email" value={email}
                 onChange={e => {
                   setEmail(e.target.value);
-                  if (verifiedEmail && verifiedEmail !== normalizeEmail(e.target.value)) setVerifiedEmail("");
+                  if (verifiedEmail && verifiedEmail !== normalizeEmail(e.target.value)) { setVerifiedEmail(""); setVerToken(""); }
                 }}
                 placeholder="owner@example.com" />
             </div>
@@ -1706,7 +1742,7 @@ function AdminPage() {
         <form onSubmit={login}>
           <div className="admin-field">
             <label>Admin Token</label>
-            <input value={inputToken} onChange={e => setInputToken(e.target.value)} placeholder="admin123" />
+            <input type="password" value={inputToken} onChange={e => setInputToken(e.target.value)} placeholder="관리자 토큰 입력" />
           </div>
           <button className="admin-btn" type="submit" style={{ width: "100%", marginTop: 16 }}>로그인</button>
         </form>
