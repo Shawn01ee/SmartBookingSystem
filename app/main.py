@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta, time
+from datetime import date, datetime, timedelta, time, timezone
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -47,6 +47,8 @@ from .schemas import (
     TableCreate,
     WaitlistCreate,
 )
+from .routes_owner import router as owner_router, seed_demo_owners
+from .routes_v2 import expire_v2_claims, router as v2_router, seed_v2_demo_data
 from .table_assignment import refresh_slot_open_state
 
 
@@ -67,6 +69,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(v2_router)
+app.include_router(owner_router)
 
 
 def get_db():
@@ -103,7 +107,7 @@ def serialize_slot(slot: Slot) -> dict:
 
 def serialize_dashboard(db: Session) -> dict:
     restaurants = db.query(Restaurant).order_by(Restaurant.name.asc()).all()
-    slots = db.query(Slot).filter(Slot.day >= date.today()).order_by(Slot.day.asc(), Slot.time.asc()).all()
+    slots = db.query(Slot).filter(Slot.day >= _today_kst()).order_by(Slot.day.asc(), Slot.time.asc()).all()
     waitlists = db.query(WaitlistRequest).order_by(WaitlistRequest.created_at.desc()).limit(100).all()
     logs = db.query(NotificationLog).order_by(NotificationLog.sent_at.desc()).limit(100).all()
 
@@ -210,9 +214,15 @@ def serialize_dashboard(db: Session) -> dict:
 
 SLOT_TIMES = [time(12, 0), time(13, 0), time(18, 0), time(19, 0), time(20, 0)]
 
+_KST = timezone(timedelta(hours=9))
+
+
+def _today_kst() -> date:
+    return datetime.now(_KST).date()
+
 
 def _ensure_weekly_slots(db: Session, restaurant: Restaurant) -> None:
-    today = date.today()
+    today = _today_kst()
     changed = False
     for offset in range(7):
         day = today + timedelta(days=offset)
@@ -235,9 +245,9 @@ _last_maintenance_date: date | None = None
 
 def daily_slot_maintenance() -> None:
     """Ensure a rolling 7-day window of slots exists for every restaurant.
-    Safe to call on every request — skips if already run today."""
+    Safe to call on every request — skips if already run today (KST)."""
     global _last_maintenance_date
-    today = date.today()
+    today = _today_kst()
     if _last_maintenance_date == today:
         return
     db = SessionLocal()
@@ -317,6 +327,8 @@ def on_startup() -> None:
     db = SessionLocal()
     try:
         seed_demo_data(db)
+        seed_v2_demo_data(db)
+        seed_demo_owners(db)
         sync_all_slot_open_states(db)
     finally:
         db.close()
@@ -342,6 +354,7 @@ def engine_tick() -> None:
     try:
         expire_claims_and_escalate(db)
         expire_payments_and_release(db)
+        expire_v2_claims(db)
     finally:
         db.close()
 
@@ -639,6 +652,7 @@ def admin_dashboard(
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
+    daily_slot_maintenance()
     return serialize_dashboard(db)
 
 
@@ -866,7 +880,8 @@ def admin_run_engine(
 ) -> dict:
     claims = expire_claims_and_escalate(db)
     payments = expire_payments_and_release(db)
-    return {"ok": True, "expired_claims": claims, "expired_payments": payments}
+    v2_claims = expire_v2_claims(db)
+    return {"ok": True, "expired_claims": claims, "expired_payments": payments, "expired_v2_claims": v2_claims}
 
 
 def spa() -> FileResponse:
@@ -887,6 +902,11 @@ def index() -> FileResponse:
 
 @app.get("/admin")
 def admin_page() -> FileResponse:
+    return spa()
+
+
+@app.get("/owner")
+def owner_page() -> FileResponse:
     return spa()
 
 
