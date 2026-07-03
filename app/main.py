@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, time, timezone
 from pathlib import Path
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +14,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from .config import ADMIN_TOKENS, APP_BASE_URL, APP_NAME, IS_VERCEL
+from .deps import get_db, require_admin
 from .emailer import send_email
 from .db import ENGINE, SessionLocal
 from .engine import (
@@ -107,18 +108,6 @@ async def security_headers(request, call_next):
     return response
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def require_admin(x_admin_token: str = Header(..., alias="X-Admin-Token")) -> str:
-    if x_admin_token not in ADMIN_TOKENS:
-        raise HTTPException(status_code=401, detail="Invalid admin token")
-    return x_admin_token
 
 
 def serialize_restaurant(restaurant: Restaurant) -> dict:
@@ -636,23 +625,6 @@ def get_my_reservations(email: str, verification_token: str, db: Session = Depen
         })
 
     return {"reservations": res_list, "waitlists": wait_list}
-
-
-@app.get("/api/public/reservations/booked-slots")
-def get_booked_slots(email: str, verification_token: str, db: Session = Depends(get_db)) -> dict:
-    """Return slot IDs and days that this email already has active reservations for."""
-    if not verify_email_session(db, email, verification_token):
-        raise HTTPException(status_code=403, detail="조회 전 이메일 인증이 필요합니다.")
-    from .models import Reservation as Res
-    reservations = (
-        db.query(Res)
-        .filter(Res.guest_email == normalize_email(email), Res.status == "confirmed")
-        .all()
-    )
-    return {
-        "booked_slot_ids": [r.slot_id for r in reservations],
-        "booked_days": list({r.slot.day.isoformat() for r in reservations if r.slot}),
-    }
 
 
 @app.post("/api/public/payments/{token}/complete")

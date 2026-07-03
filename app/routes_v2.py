@@ -10,17 +10,16 @@ import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from .config import (
-    ADMIN_TOKENS,
     APP_BASE_URL,
     CLAIM_TTL_SECONDS,
     DEPOSIT_PER_PERSON,
     PAYMENT_TTL_SECONDS,
 )
-from .db import SessionLocal
+from .deps import get_db, require_admin
 from .emailer import send_email
 from .engine import normalize_email, normalize_phone, utcnow, verify_email_session
 from .models import (
@@ -83,20 +82,6 @@ def _business_now(business: Business) -> datetime:
     except (KeyError, ZoneInfoNotFoundError, ValueError):
         tz = timezone.utc
     return datetime.now(tz).replace(tzinfo=None)
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def require_admin(x_admin_token: str = Header(..., alias="X-Admin-Token")) -> str:
-    if x_admin_token not in ADMIN_TOKENS:
-        raise HTTPException(status_code=401, detail="Invalid admin token")
-    return x_admin_token
 
 
 # ---------------------------------------------------------------------------
@@ -385,6 +370,52 @@ def dispatch_v2_waitlist(
     return {"ok": True, "reason": "no_matching_waitlisters"}
 
 
+def set_appointment_status(db: Session, appointment: Appointment, status: str) -> dict:
+    """Shared admin/owner status change; freeing an active window dispatches the waitlist."""
+    frees_window = appointment.status in ACTIVE_APPOINTMENT_STATUSES and status in {"cancelled", "no_show"}
+    appointment.status = status
+    db.commit()
+    dispatch = None
+    if frees_window:
+        dispatch = dispatch_v2_waitlist(db, appointment.business_id, appointment.start_time, appointment.end_time)
+    return {"ok": True, "appointment": serialize_appointment(db, appointment), "dispatch": dispatch}
+
+
+def force_dispatch_waitlist(db: Session, waitlist: BusinessWaitlistRequest) -> dict:
+    """Shared admin/owner manual dispatch: (re)send an offer to one waitlister."""
+    if waitlist.status not in {"active", "offered"}:
+        raise HTTPException(status_code=400, detail=f"waitlist_not_active:{waitlist.status}")
+    business = db.get(Business, waitlist.business_id)
+    service = _default_service(db, waitlist.business_id, waitlist.service_id)
+    if not business or not service:
+        raise HTTPException(status_code=400, detail="business_or_service_missing")
+
+    stale = (
+        db.query(AppointmentClaim)
+        .filter(AppointmentClaim.waitlist_id == waitlist.id, AppointmentClaim.status == "active")
+        .first()
+    )
+    if stale:
+        stale.status = "expired"
+        db.commit()
+
+    start = waitlist.desired_start
+    if not within_service_window(service, start):
+        return {"ok": False, "reason": "outside_service_hours"}
+    end = start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
+    if not find_free_resource(db, waitlist.business_id, start, end, waitlist.party_size):
+        return {"ok": False, "reason": "no_free_resource"}
+    claim = _create_v2_claim(db, waitlist, service, start, end)
+    ok, detail = _send_offer_email(db, business, waitlist, claim)
+    return {"ok": ok, "claim_token": claim.token, "detail": detail}
+
+
+def delete_waitlist_request(db: Session, waitlist: BusinessWaitlistRequest) -> None:
+    db.query(AppointmentClaim).filter(AppointmentClaim.waitlist_id == waitlist.id).delete(synchronize_session=False)
+    db.delete(waitlist)
+    db.commit()
+
+
 def expire_v2_claims(db: Session) -> int:
     """Expire overdue v2 offers and pass the window to the next waitlister."""
     claims = (
@@ -468,16 +499,7 @@ def serialize_staff_public(staff: Staff) -> dict:
     }
 
 
-def serialize_appointment(db: Session, appointment: Appointment) -> dict:
-    customer = db.get(Customer, appointment.customer_id)
-    service = db.get(Service, appointment.service_id)
-    assignments = (
-        db.query(AppointmentResource)
-        .filter(AppointmentResource.appointment_id == appointment.id)
-        .all()
-    )
-    resource_ids = [assignment.resource_id for assignment in assignments]
-    resources = db.query(Resource).filter(Resource.id.in_(resource_ids)).all() if resource_ids else []
+def _appointment_dict(appointment: Appointment, customer: Customer | None, service: Service | None, resource_names: list[str]) -> dict:
     return {
         "id": appointment.id,
         "business_id": appointment.business_id,
@@ -494,8 +516,38 @@ def serialize_appointment(db: Session, appointment: Appointment) -> dict:
         "deposit_amount_cents": appointment.deposit_amount_cents,
         "deposit_status": appointment.deposit_status,
         "notes": appointment.notes,
-        "resources": [resource.name for resource in resources],
+        "resources": resource_names,
     }
+
+
+def serialize_appointment(db: Session, appointment: Appointment) -> dict:
+    return serialize_appointments(db, [appointment])[0]
+
+
+def serialize_appointments(db: Session, appointments: list[Appointment]) -> list[dict]:
+    """Batch version: constant number of queries instead of 3 per appointment."""
+    if not appointments:
+        return []
+    customer_ids = {a.customer_id for a in appointments}
+    service_ids = {a.service_id for a in appointments}
+    customers = {c.id: c for c in db.query(Customer).filter(Customer.id.in_(customer_ids)).all()}
+    services = {s.id: s for s in db.query(Service).filter(Service.id.in_(service_ids)).all()}
+    assignments = (
+        db.query(AppointmentResource)
+        .filter(AppointmentResource.appointment_id.in_([a.id for a in appointments]))
+        .all()
+    )
+    resource_ids = {assignment.resource_id for assignment in assignments}
+    resources = {r.id: r for r in db.query(Resource).filter(Resource.id.in_(resource_ids)).all()} if resource_ids else {}
+    names_by_appointment: dict[int, list[str]] = {}
+    for assignment in assignments:
+        resource = resources.get(assignment.resource_id)
+        if resource:
+            names_by_appointment.setdefault(assignment.appointment_id, []).append(resource.name)
+    return [
+        _appointment_dict(a, customers.get(a.customer_id), services.get(a.service_id), names_by_appointment.get(a.id, []))
+        for a in appointments
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -862,8 +914,8 @@ def my_appointments(email: str, verification_token: str, db: Session = Depends(g
     business_names = {business.id: business.name for business in db.query(Business).all()}
     return {
         "appointments": [
-            {**serialize_appointment(db, appointment), "business_name": business_names.get(appointment.business_id, "—")}
-            for appointment in appointments
+            {**serialized, "business_name": business_names.get(serialized["business_id"], "—")}
+            for serialized in serialize_appointments(db, appointments)
         ],
         "waitlists": [
             {
@@ -986,13 +1038,7 @@ def admin_update_appointment_status(
     appointment = db.get(Appointment, appointment_id)
     if not appointment:
         raise HTTPException(status_code=404, detail="Appointment not found")
-    frees_window = appointment.status in ACTIVE_APPOINTMENT_STATUSES and status in {"cancelled", "no_show"}
-    appointment.status = status
-    db.commit()
-    dispatch = None
-    if frees_window:
-        dispatch = dispatch_v2_waitlist(db, appointment.business_id, appointment.start_time, appointment.end_time)
-    return {"ok": True, "appointment": serialize_appointment(db, appointment), "dispatch": dispatch}
+    return set_appointment_status(db, appointment, status)
 
 
 @router.post("/api/admin/v2/waitlist/{waitlist_id}/dispatch")
@@ -1001,35 +1047,10 @@ def admin_dispatch_v2_waitlist(
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Force-send (or re-send) an offer to one specific waitlister if a resource is free."""
     waitlist = db.get(BusinessWaitlistRequest, waitlist_id)
     if not waitlist:
         raise HTTPException(status_code=404, detail="Waitlist request not found")
-    if waitlist.status not in {"active", "offered"}:
-        raise HTTPException(status_code=400, detail=f"waitlist_not_active:{waitlist.status}")
-    business = db.get(Business, waitlist.business_id)
-    service = _default_service(db, waitlist.business_id, waitlist.service_id)
-    if not business or not service:
-        raise HTTPException(status_code=400, detail="business_or_service_missing")
-
-    stale = (
-        db.query(AppointmentClaim)
-        .filter(AppointmentClaim.waitlist_id == waitlist_id, AppointmentClaim.status == "active")
-        .first()
-    )
-    if stale:
-        stale.status = "expired"
-        db.commit()
-
-    start = waitlist.desired_start
-    if not within_service_window(service, start):
-        return {"ok": False, "reason": "outside_service_hours"}
-    end = start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
-    if not find_free_resource(db, waitlist.business_id, start, end, waitlist.party_size):
-        return {"ok": False, "reason": "no_free_resource"}
-    claim = _create_v2_claim(db, waitlist, service, start, end)
-    ok, detail = _send_offer_email(db, business, waitlist, claim)
-    return {"ok": ok, "claim_token": claim.token, "detail": detail}
+    return force_dispatch_waitlist(db, waitlist)
 
 
 @router.delete("/api/admin/v2/waitlist/{waitlist_id}")
@@ -1041,9 +1062,7 @@ def admin_delete_v2_waitlist(
     waitlist = db.get(BusinessWaitlistRequest, waitlist_id)
     if not waitlist:
         raise HTTPException(status_code=404, detail="Waitlist request not found")
-    db.query(AppointmentClaim).filter(AppointmentClaim.waitlist_id == waitlist_id).delete(synchronize_session=False)
-    db.delete(waitlist)
-    db.commit()
+    delete_waitlist_request(db, waitlist)
     return {"ok": True}
 
 
@@ -1076,7 +1095,7 @@ def business_dashboard_card(db: Session, business: Business) -> dict:
             serialize_staff(staff)
             for staff in db.query(Staff).filter(Staff.business_id == business.id).all()
         ],
-        "appointments": [serialize_appointment(db, appointment) for appointment in appointments],
+        "appointments": serialize_appointments(db, appointments),
         "waitlists": [
             {
                 "id": waitlist.id,

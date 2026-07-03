@@ -30,22 +30,17 @@ from .models import (
     Service,
     Staff,
 )
+from .deps import get_db
 from .routes_v2 import (
-    AppointmentClaim,
-    _default_service,
-    _create_v2_claim,
-    _send_offer_email,
     business_dashboard_card,
     default_hours_for,
-    dispatch_v2_waitlist,
-    find_free_resource,
-    get_db,
-    serialize_appointment,
+    delete_waitlist_request,
+    force_dispatch_waitlist,
     serialize_business,
     serialize_resource,
     serialize_service,
     serialize_staff,
-    within_service_window,
+    set_appointment_status,
 )
 from .schemas import (
     BusinessHoursUpdate,
@@ -301,13 +296,7 @@ def owner_update_appointment_status(
     appointment = db.get(Appointment, appointment_id)
     if not appointment or appointment.business_id != owner.business_id:
         raise HTTPException(status_code=404, detail="Appointment not found")
-    frees_window = appointment.status in {"pending", "confirmed"} and status in {"cancelled", "no_show"}
-    appointment.status = status
-    db.commit()
-    dispatch = None
-    if frees_window:
-        dispatch = dispatch_v2_waitlist(db, appointment.business_id, appointment.start_time, appointment.end_time)
-    return {"ok": True, "appointment": serialize_appointment(db, appointment), "dispatch": dispatch}
+    return set_appointment_status(db, appointment, status)
 
 
 @router.post("/api/owner/waitlist/{waitlist_id}/dispatch")
@@ -319,31 +308,7 @@ def owner_dispatch_waitlist(
     waitlist = db.get(BusinessWaitlistRequest, waitlist_id)
     if not waitlist or waitlist.business_id != owner.business_id:
         raise HTTPException(status_code=404, detail="Waitlist request not found")
-    if waitlist.status not in {"active", "offered"}:
-        raise HTTPException(status_code=400, detail=f"waitlist_not_active:{waitlist.status}")
-    business = db.get(Business, owner.business_id)
-    service = _default_service(db, owner.business_id, waitlist.service_id)
-    if not business or not service:
-        raise HTTPException(status_code=400, detail="business_or_service_missing")
-
-    stale = (
-        db.query(AppointmentClaim)
-        .filter(AppointmentClaim.waitlist_id == waitlist_id, AppointmentClaim.status == "active")
-        .first()
-    )
-    if stale:
-        stale.status = "expired"
-        db.commit()
-
-    start = waitlist.desired_start
-    if not within_service_window(service, start):
-        return {"ok": False, "reason": "outside_service_hours"}
-    end = start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
-    if not find_free_resource(db, owner.business_id, start, end, waitlist.party_size):
-        return {"ok": False, "reason": "no_free_resource"}
-    claim = _create_v2_claim(db, waitlist, service, start, end)
-    ok, detail = _send_offer_email(db, business, waitlist, claim)
-    return {"ok": ok, "claim_token": claim.token, "detail": detail}
+    return force_dispatch_waitlist(db, waitlist)
 
 
 @router.delete("/api/owner/waitlist/{waitlist_id}")
@@ -355,9 +320,7 @@ def owner_delete_waitlist(
     waitlist = db.get(BusinessWaitlistRequest, waitlist_id)
     if not waitlist or waitlist.business_id != owner.business_id:
         raise HTTPException(status_code=404, detail="Waitlist request not found")
-    db.query(AppointmentClaim).filter(AppointmentClaim.waitlist_id == waitlist_id).delete(synchronize_session=False)
-    db.delete(waitlist)
-    db.commit()
+    delete_waitlist_request(db, waitlist)
     return {"ok": True}
 
 
