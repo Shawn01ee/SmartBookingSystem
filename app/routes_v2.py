@@ -194,6 +194,17 @@ def get_or_create_customer(
     return customer
 
 
+def within_service_window(service: Service, start_time: datetime) -> bool:
+    """v1's lunch/dinner rule, generalised: a service may restrict bookable
+    start times (e.g. Dinner Course 18:00–22:00). Null bounds = unrestricted."""
+    start = start_time.time()
+    if service.available_from and start < service.available_from:
+        return False
+    if service.available_until and start >= service.available_until:
+        return False
+    return True
+
+
 def _default_service(db: Session, business_id: int, service_id: int | None) -> Service | None:
     if service_id:
         service = db.get(Service, service_id)
@@ -361,6 +372,8 @@ def dispatch_v2_waitlist(
         proposed_start = max(window_start, waitlist.desired_start)
         if proposed_start >= waitlist.desired_end:
             continue
+        if not within_service_window(service, proposed_start):
+            continue
         proposed_end = proposed_start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
         if not find_free_resource(db, business_id, proposed_start, proposed_end, waitlist.party_size):
             continue
@@ -415,6 +428,8 @@ def serialize_service(service: Service) -> dict:
         "duration_minutes": service.duration_minutes,
         "buffer_minutes": service.buffer_minutes,
         "price_cents": service.price_cents,
+        "available_from": service.available_from.strftime("%H:%M") if service.available_from else None,
+        "available_until": service.available_until.strftime("%H:%M") if service.available_until else None,
         "is_active": service.is_active,
     }
 
@@ -553,7 +568,7 @@ def business_availability(
         cursor = datetime.combine(day, open_time)
         closing = datetime.combine(day, close_time)
         while cursor + timedelta(minutes=total_minutes) <= closing:
-            if cursor > now:
+            if cursor > now and within_service_window(service, cursor):
                 end = cursor + timedelta(minutes=total_minutes)
                 free = find_free_resource(db, business_id, cursor, end, party_size) is not None
                 if free and staff_id is not None:
@@ -581,6 +596,8 @@ def create_appointment(
         raise HTTPException(status_code=403, detail="예약 전 이메일 인증이 필요합니다.")
 
     start_time = payload.start_time.replace(tzinfo=None)
+    if not within_service_window(service, start_time):
+        raise HTTPException(status_code=400, detail="해당 서비스는 선택하신 시간대에 예약할 수 없습니다.")
     # end_time includes the service buffer so back-to-back bookings respect turnaround time
     end_time = start_time + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
 
@@ -899,6 +916,8 @@ def admin_create_service(
         duration_minutes=payload.duration_minutes,
         buffer_minutes=payload.buffer_minutes,
         price_cents=payload.price_cents,
+        available_from=payload.available_from,
+        available_until=payload.available_until,
         is_active=True,
     )
     db.add(service)
@@ -1001,6 +1020,8 @@ def admin_dispatch_v2_waitlist(
         db.commit()
 
     start = waitlist.desired_start
+    if not within_service_window(service, start):
+        return {"ok": False, "reason": "outside_service_hours"}
     end = start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
     if not find_free_resource(db, waitlist.business_id, start, end, waitlist.party_size):
         return {"ok": False, "reason": "no_free_resource"}
@@ -1082,8 +1103,27 @@ def admin_v2_dashboard(
 # Demo seed data — one business per MVP business type
 # ---------------------------------------------------------------------------
 
+DEMO_SERVICE_WINDOWS = {
+    "Lunch Course": (time(12, 0), time(15, 0)),
+    "Dinner Course": (time(18, 0), time(22, 0)),
+}
+
+
+def _backfill_demo_service_windows(db: Session) -> None:
+    """Attach lunch/dinner windows to demo courses seeded before the column existed."""
+    changed = False
+    for name, (available_from, available_until) in DEMO_SERVICE_WINDOWS.items():
+        for service in db.query(Service).filter(Service.name == name, Service.available_from.is_(None)).all():
+            service.available_from = available_from
+            service.available_until = available_until
+            changed = True
+    if changed:
+        db.commit()
+
+
 def seed_v2_demo_data(db: Session) -> None:
     if db.query(Business).first():
+        _backfill_demo_service_windows(db)
         return
 
     restaurant = Business(
@@ -1112,9 +1152,11 @@ def seed_v2_demo_data(db: Session) -> None:
 
     db.add_all(
         [
-            # Restaurant: services + tables
-            Service(business_id=restaurant.id, name="Lunch Course", duration_minutes=90, buffer_minutes=15, price_cents=120000),
-            Service(business_id=restaurant.id, name="Dinner Course", duration_minutes=120, buffer_minutes=15, price_cents=250000),
+            # Restaurant: services + tables (courses restricted to their meal windows)
+            Service(business_id=restaurant.id, name="Lunch Course", duration_minutes=90, buffer_minutes=15, price_cents=120000,
+                    available_from=time(12, 0), available_until=time(15, 0)),
+            Service(business_id=restaurant.id, name="Dinner Course", duration_minutes=120, buffer_minutes=15, price_cents=250000,
+                    available_from=time(18, 0), available_until=time(22, 0)),
             Resource(business_id=restaurant.id, resource_type="table", name="T1", capacity=2),
             Resource(business_id=restaurant.id, resource_type="table", name="T2", capacity=2),
             Resource(business_id=restaurant.id, resource_type="table", name="T3", capacity=4),

@@ -45,6 +45,7 @@ from .routes_v2 import (
     serialize_resource,
     serialize_service,
     serialize_staff,
+    within_service_window,
 )
 from .schemas import (
     BusinessHoursUpdate,
@@ -190,6 +191,8 @@ def owner_create_service(
         duration_minutes=payload.duration_minutes,
         buffer_minutes=payload.buffer_minutes,
         price_cents=payload.price_cents,
+        available_from=payload.available_from,
+        available_until=payload.available_until,
         is_active=True,
     )
     db.add(service)
@@ -333,6 +336,8 @@ def owner_dispatch_waitlist(
         db.commit()
 
     start = waitlist.desired_start
+    if not within_service_window(service, start):
+        return {"ok": False, "reason": "outside_service_hours"}
     end = start + timedelta(minutes=service.duration_minutes + service.buffer_minutes)
     if not find_free_resource(db, owner.business_id, start, end, waitlist.party_size):
         return {"ok": False, "reason": "no_free_resource"}

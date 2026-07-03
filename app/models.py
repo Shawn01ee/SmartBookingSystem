@@ -185,6 +185,10 @@ class Service(Base):
     duration_minutes: Mapped[int] = mapped_column(Integer)
     buffer_minutes: Mapped[int] = mapped_column(Integer, default=0)
     price_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Optional start-time window (e.g. lunch course 12:00–15:00, dinner 18:00–22:00);
+    # null = bookable any time within business hours
+    available_from: Mapped[Time | None] = mapped_column(Time, nullable=True)
+    available_until: Mapped[Time | None] = mapped_column(Time, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 

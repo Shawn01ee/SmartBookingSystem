@@ -505,7 +505,11 @@ function GuestPage() {
                             <div className="course-chip-name">{s.name}</div>
                             <div className="course-chip-price">{s.price_cents ? `${s.price_cents.toLocaleString()}원` : ""}</div>
                           </div>
-                          <div className="course-chip-desc">{s.duration_minutes}분{s.description ? ` · ${s.description}` : ""}</div>
+                          <div className="course-chip-desc">
+                            {s.duration_minutes}분
+                            {s.available_from ? ` · ${s.available_from}–${s.available_until || "마감"}` : ""}
+                            {s.description ? ` · ${s.description}` : ""}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1422,7 +1426,7 @@ function OwnerPage() {
   // dashboard
   const [dash, setDash] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [serviceForm, setServiceForm] = useState({ name: "", duration_minutes: "60", buffer_minutes: "10", price_cents: "" });
+  const [serviceForm, setServiceForm] = useState({ name: "", duration_minutes: "60", buffer_minutes: "10", price_cents: "", available_from: "", available_until: "" });
   const [resourceForm, setResourceForm] = useState({ name: "", resource_type: "chair", capacity: "" });
   const [staffForm, setStaffForm] = useState({ display_name: "", role: "" });
 
@@ -1542,8 +1546,10 @@ function OwnerPage() {
         duration_minutes: Number(serviceForm.duration_minutes),
         buffer_minutes: Number(serviceForm.buffer_minutes || 0),
         price_cents: serviceForm.price_cents ? Number(serviceForm.price_cents) : null,
+        available_from: serviceForm.available_from || null,
+        available_until: serviceForm.available_until || null,
       }), ...authed });
-      setServiceForm(c => ({ ...c, name: "", price_cents: "" }));
+      setServiceForm(c => ({ ...c, name: "", price_cents: "", available_from: "", available_until: "" }));
       await refresh({ kind: "info", text: "서비스 추가 완료." });
     } catch (err) { setMsg({ kind: "error", text: err.message }); }
   }
@@ -1671,6 +1677,13 @@ function OwnerPage() {
                   <div className="admin-field"><label>소요 시간 (분)</label><input type="number" min="5" value={serviceForm.duration_minutes} onChange={e => setServiceForm(c => ({ ...c, duration_minutes: e.target.value }))} /></div>
                   <div className="admin-field"><label>버퍼 (분)</label><input type="number" min="0" value={serviceForm.buffer_minutes} onChange={e => setServiceForm(c => ({ ...c, buffer_minutes: e.target.value }))} /></div>
                   <div className="admin-field"><label>가격 (원, 선택)</label><input type="number" min="0" value={serviceForm.price_cents} onChange={e => setServiceForm(c => ({ ...c, price_cents: e.target.value }))} /></div>
+                  <div className="admin-field"><label>예약 가능 시간대 (선택, 예: 런치 코스)</label>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input type="time" value={serviceForm.available_from} onChange={e => setServiceForm(c => ({ ...c, available_from: e.target.value }))} />
+                      <span>–</span>
+                      <input type="time" value={serviceForm.available_until} onChange={e => setServiceForm(c => ({ ...c, available_until: e.target.value }))} />
+                    </div>
+                  </div>
                   <button className="admin-btn" type="submit">추가</button>
                 </form>
                 <form className="admin-card" onSubmit={submitResource}>

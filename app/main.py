@@ -350,6 +350,12 @@ def ensure_schema() -> None:
             verification_columns = {column["name"] for column in inspect(connection).get_columns("email_verifications")}
             if "session_token" not in verification_columns:
                 connection.execute(text("ALTER TABLE email_verifications ADD COLUMN session_token VARCHAR(64)"))
+        if "services" in table_names:
+            service_columns = {column["name"] for column in inspect(connection).get_columns("services")}
+            if "available_from" not in service_columns:
+                connection.execute(text("ALTER TABLE services ADD COLUMN available_from TIME"))
+            if "available_until" not in service_columns:
+                connection.execute(text("ALTER TABLE services ADD COLUMN available_until TIME"))
 
 
 def sync_all_slot_open_states(db: Session) -> None:

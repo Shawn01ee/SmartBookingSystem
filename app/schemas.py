@@ -126,6 +126,8 @@ class ServiceCreate(BaseModel):
     duration_minutes: int = Field(ge=5, le=600)
     buffer_minutes: int = Field(default=0, ge=0, le=120)
     price_cents: int | None = Field(default=None, ge=0)
+    available_from: time | None = None
+    available_until: time | None = None
 
 
 class ServiceOut(BaseModel):
