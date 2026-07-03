@@ -14,15 +14,14 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from .config import (
-    ADMIN_TOKEN,
+    ADMIN_TOKENS,
     APP_BASE_URL,
     CLAIM_TTL_SECONDS,
     DEPOSIT_PER_PERSON,
-    DEV_FALLBACK_ADMIN_TOKEN,
 )
 from .db import SessionLocal
 from .emailer import send_email
-from .engine import has_recent_email_verification, normalize_email, normalize_phone, utcnow
+from .engine import normalize_email, normalize_phone, utcnow, verify_email_session
 from .models import (
     Appointment,
     AppointmentClaim,
@@ -72,7 +71,7 @@ def get_db():
 
 
 def require_admin(x_admin_token: str = Header(..., alias="X-Admin-Token")) -> str:
-    if x_admin_token not in {ADMIN_TOKEN, DEV_FALLBACK_ADMIN_TOKEN}:
+    if x_admin_token not in ADMIN_TOKENS:
         raise HTTPException(status_code=401, detail="Invalid admin token")
     return x_admin_token
 
@@ -392,6 +391,15 @@ def serialize_staff(staff: Staff) -> dict:
     }
 
 
+def serialize_staff_public(staff: Staff) -> dict:
+    """Customer-facing view — no contact details."""
+    return {
+        "id": staff.id,
+        "display_name": staff.display_name,
+        "role": staff.role,
+    }
+
+
 def serialize_appointment(db: Session, appointment: Appointment) -> dict:
     customer = db.get(Customer, appointment.customer_id)
     service = db.get(Service, appointment.service_id)
@@ -462,7 +470,7 @@ def list_business_staff(business_id: int, db: Session = Depends(get_db)) -> list
         .order_by(Staff.id.asc())
         .all()
     )
-    return [serialize_staff(staff) for staff in staff_members]
+    return [serialize_staff_public(staff) for staff in staff_members]
 
 
 @router.get("/api/public/businesses/{business_id}/availability")
@@ -510,7 +518,7 @@ def create_appointment(
         raise HTTPException(status_code=400, detail="Invalid service")
     if business.business_type == "restaurant" and payload.party_size is None:
         raise HTTPException(status_code=400, detail="party_size is required for restaurants")
-    if not has_recent_email_verification(db, str(payload.customer_email)):
+    if not verify_email_session(db, str(payload.customer_email), payload.verification_token):
         raise HTTPException(status_code=403, detail="예약 전 이메일 인증이 필요합니다.")
 
     start_time = payload.start_time.replace(tzinfo=None)
@@ -536,6 +544,12 @@ def create_appointment(
         resource = find_free_resource(db, business_id, start_time, end_time, payload.party_size)
         if not resource:
             return {"ok": False, "status": "waitlist_recommended", "reason": "no_free_resource"}
+
+    # Serialize concurrent bookings on the same resource: row lock (Postgres
+    # FOR UPDATE; no-op on single-writer SQLite) then re-check the window.
+    db.query(Resource).filter(Resource.id == resource.id).with_for_update().first()
+    if has_time_conflict(db, business_id, resource.id, start_time, end_time):
+        return {"ok": False, "status": "waitlist_recommended", "reason": "resource_unavailable"}
 
     customer = get_or_create_customer(
         db, business_id, payload.customer_name, str(payload.customer_email), payload.phone_number
@@ -572,7 +586,7 @@ def create_business_waitlist(
     business = db.get(Business, business_id)
     if not business:
         raise HTTPException(status_code=404, detail="Business not found")
-    if not has_recent_email_verification(db, str(payload.customer_email)):
+    if not verify_email_session(db, str(payload.customer_email), payload.verification_token):
         raise HTTPException(status_code=403, detail="대기 신청 전 이메일 인증이 필요합니다.")
 
     norm_email = normalize_email(str(payload.customer_email))
@@ -653,6 +667,10 @@ def accept_v2_claim(token: str, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=400, detail="offer_unavailable")
 
     resource = find_free_resource(db, business.id, claim.start_time, claim.end_time, waitlist.party_size)
+    if resource:
+        db.query(Resource).filter(Resource.id == resource.id).with_for_update().first()
+        if has_time_conflict(db, business.id, resource.id, claim.start_time, claim.end_time):
+            resource = None
     if not resource:
         claim.status = "expired"
         waitlist.status = "expired"
@@ -675,7 +693,9 @@ def accept_v2_claim(token: str, db: Session = Depends(get_db)) -> dict:
 
 
 @router.get("/api/public/my-appointments")
-def my_appointments(email: str, db: Session = Depends(get_db)) -> dict:
+def my_appointments(email: str, verification_token: str, db: Session = Depends(get_db)) -> dict:
+    if not verify_email_session(db, email, verification_token):
+        raise HTTPException(status_code=403, detail="조회 전 이메일 인증이 필요합니다.")
     norm = normalize_email(email)
     customers = db.query(Customer).filter(Customer.email == norm).all()
     customer_ids = [customer.id for customer in customers]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta, time, timezone
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from .config import ADMIN_TOKEN, APP_NAME, DEV_FALLBACK_ADMIN_TOKEN, IS_VERCEL
+from .config import ADMIN_TOKENS, APP_BASE_URL, APP_NAME, IS_VERCEL
 from .emailer import send_email
 from .db import ENGINE, SessionLocal
 from .engine import (
@@ -27,11 +28,11 @@ from .engine import (
     expire_payments_and_release,
     find_duplicate_waitlist,
     find_existing_reservation_in_window,
-    has_recent_email_verification,
     normalize_email,
     normalize_phone,
     payment_summary,
     restaurant_name,
+    verify_email_session,
 )
 from .models import Base, Claim, DiningTable, NotificationLog, OpenSlot, Payment, Reservation, ReservationTable, Restaurant, Slot, WaitlistRequest
 from .schemas import (
@@ -58,19 +59,52 @@ FRONTEND_PATH = BASE_PATH.parent / "frontend"
 FRONTEND_DIST_PATH = FRONTEND_PATH / "dist"
 FRONTEND_ASSETS_PATH = FRONTEND_DIST_PATH / "assets"
 
-app = FastAPI(title=APP_NAME)
+# Production: hide interactive API docs and restrict CORS to our own origin(s)
+app = FastAPI(
+    title=APP_NAME,
+    docs_url=None if IS_VERCEL else "/docs",
+    redoc_url=None if IS_VERCEL else "/redoc",
+    openapi_url=None if IS_VERCEL else "/openapi.json",
+)
 if STATIC_PATH.exists():
     app.mount("/static", StaticFiles(directory=STATIC_PATH), name="static")
 app.mount("/assets", StaticFiles(directory=FRONTEND_ASSETS_PATH, check_dir=False), name="assets")
+
+_extra_origins = [origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "").split(",") if origin.strip()]
+ALLOWED_ORIGINS = (
+    [APP_BASE_URL, *_extra_origins]
+    if IS_VERCEL
+    else ["http://127.0.0.1:8000", "http://localhost:8000", "http://127.0.0.1:5173", "http://localhost:5173"]
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 app.include_router(v2_router)
 app.include_router(owner_router)
+
+_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    "img-src 'self' data: https:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Content-Security-Policy", _CSP)
+    return response
 
 
 def get_db():
@@ -82,7 +116,7 @@ def get_db():
 
 
 def require_admin(x_admin_token: str = Header(..., alias="X-Admin-Token")) -> str:
-    if x_admin_token not in {ADMIN_TOKEN, DEV_FALLBACK_ADMIN_TOKEN}:
+    if x_admin_token not in ADMIN_TOKENS:
         raise HTTPException(status_code=401, detail="Invalid admin token")
     return x_admin_token
 
@@ -312,6 +346,10 @@ def ensure_schema() -> None:
             waitlist_columns = {column["name"] for column in inspect(connection).get_columns("waitlist_requests")}
             if "phone_number" not in waitlist_columns:
                 connection.execute(text("ALTER TABLE waitlist_requests ADD COLUMN phone_number VARCHAR(32)"))
+        if "email_verifications" in table_names:
+            verification_columns = {column["name"] for column in inspect(connection).get_columns("email_verifications")}
+            if "session_token" not in verification_columns:
+                connection.execute(text("ALTER TABLE email_verifications ADD COLUMN session_token VARCHAR(64)"))
 
 
 def sync_all_slot_open_states(db: Session) -> None:
@@ -366,7 +404,7 @@ def health() -> dict:
 
 @app.post("/api/admin/session")
 def create_admin_session(payload: AdminSessionIn) -> dict:
-    if payload.token not in {ADMIN_TOKEN, DEV_FALLBACK_ADMIN_TOKEN}:
+    if payload.token not in ADMIN_TOKENS:
         raise HTTPException(status_code=401, detail="Invalid token")
     return {"ok": True}
 
@@ -395,7 +433,7 @@ def confirm_public_email_verification(
         if reason == "verification_code_mismatch":
             raise HTTPException(status_code=400, detail="인증번호가 올바르지 않습니다.")
         raise HTTPException(status_code=400, detail="이메일 인증을 다시 시도해 주세요.")
-    return {"ok": True}
+    return {"ok": True, "verification_token": result.get("verification_token")}
 
 
 @app.get("/api/public/restaurants")
@@ -425,7 +463,7 @@ def create_public_reservation(
     slot = db.get(Slot, payload.slot_id)
     if not slot or slot.restaurant_id != restaurant_id or not slot.is_open:
         raise HTTPException(status_code=400, detail="Invalid slot")
-    if not has_recent_email_verification(db, str(payload.guest_email)):
+    if not verify_email_session(db, str(payload.guest_email), payload.verification_token):
         raise HTTPException(status_code=403, detail="예약 전 이메일 인증이 필요합니다.")
 
     result = create_pending_reservation_and_payment(
@@ -456,7 +494,7 @@ def create_public_waitlist(
     restaurant = db.get(Restaurant, restaurant_id)
     if not restaurant:
         raise HTTPException(status_code=404, detail="Restaurant not found")
-    if not has_recent_email_verification(db, str(payload.guest_email)):
+    if not verify_email_session(db, str(payload.guest_email), payload.verification_token):
         raise HTTPException(status_code=403, detail="대기 신청 전 이메일 인증이 필요합니다.")
 
     duplicate_waitlist = find_duplicate_waitlist(
@@ -545,7 +583,9 @@ def get_payment(token: str, db: Session = Depends(get_db)) -> PaymentOut:
 
 
 @app.get("/api/public/my-reservations")
-def get_my_reservations(email: str, db: Session = Depends(get_db)) -> dict:
+def get_my_reservations(email: str, verification_token: str, db: Session = Depends(get_db)) -> dict:
+    if not verify_email_session(db, email, verification_token):
+        raise HTTPException(status_code=403, detail="조회 전 이메일 인증이 필요합니다.")
     norm = normalize_email(email)
     reservations = (
         db.query(Reservation)
@@ -592,8 +632,10 @@ def get_my_reservations(email: str, db: Session = Depends(get_db)) -> dict:
 
 
 @app.get("/api/public/reservations/booked-slots")
-def get_booked_slots(email: str, db: Session = Depends(get_db)) -> dict:
+def get_booked_slots(email: str, verification_token: str, db: Session = Depends(get_db)) -> dict:
     """Return slot IDs and days that this email already has active reservations for."""
+    if not verify_email_session(db, email, verification_token):
+        raise HTTPException(status_code=403, detail="조회 전 이메일 인증이 필요합니다.")
     from .models import Reservation as Res
     reservations = (
         db.query(Res)

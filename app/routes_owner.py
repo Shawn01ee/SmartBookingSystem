@@ -10,6 +10,7 @@ Auth model:
 """
 from __future__ import annotations
 
+import hashlib
 import secrets
 from datetime import timedelta
 
@@ -17,7 +18,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from .config import OWNER_SESSION_TTL_SECONDS
-from .engine import has_recent_email_verification, normalize_email, utcnow
+from .engine import normalize_email, utcnow, verify_email_session
 from .models import (
     Appointment,
     Business,
@@ -48,23 +49,29 @@ from .schemas import OwnerLoginIn, OwnerRegisterIn, ResourceCreate, ServiceCreat
 router = APIRouter()
 
 
-def _issue_session(db: Session, owner: BusinessOwner) -> OwnerSession:
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _issue_session(db: Session, owner: BusinessOwner) -> tuple[OwnerSession, str]:
+    """Create a session storing only the SHA-256 hash; the raw token goes to the client once."""
+    raw_token = secrets.token_urlsafe(32)
     session = OwnerSession(
-        token=secrets.token_urlsafe(32),
+        token=_hash_token(raw_token),
         owner_id=owner.id,
         expires_at=utcnow() + timedelta(seconds=OWNER_SESSION_TTL_SECONDS),
     )
     db.add(session)
     db.commit()
     db.refresh(session)
-    return session
+    return session, raw_token
 
 
 def require_owner(
     x_owner_token: str = Header(..., alias="X-Owner-Token"),
     db: Session = Depends(get_db),
 ) -> BusinessOwner:
-    session = db.query(OwnerSession).filter(OwnerSession.token == x_owner_token).first()
+    session = db.query(OwnerSession).filter(OwnerSession.token == _hash_token(x_owner_token)).first()
     if not session or session.expires_at < utcnow():
         raise HTTPException(status_code=401, detail="로그인이 만료되었습니다. 다시 로그인해 주세요.")
     owner = db.get(BusinessOwner, session.owner_id)
@@ -73,11 +80,11 @@ def require_owner(
     return owner
 
 
-def _session_payload(db: Session, owner: BusinessOwner, session: OwnerSession) -> dict:
+def _session_payload(db: Session, owner: BusinessOwner, session: OwnerSession, raw_token: str) -> dict:
     business = db.get(Business, owner.business_id)
     return {
         "ok": True,
-        "token": session.token,
+        "token": raw_token,
         "expires_at": session.expires_at.isoformat(),
         "owner_name": owner.display_name,
         "business": serialize_business(business) if business else None,
@@ -91,7 +98,7 @@ def _session_payload(db: Session, owner: BusinessOwner, session: OwnerSession) -
 @router.post("/api/public/owner/register")
 def owner_register(payload: OwnerRegisterIn, db: Session = Depends(get_db)) -> dict:
     email = normalize_email(str(payload.email))
-    if not has_recent_email_verification(db, email):
+    if not verify_email_session(db, email, payload.verification_token):
         raise HTTPException(status_code=403, detail="업장 등록 전 이메일 인증이 필요합니다.")
     if db.query(BusinessOwner).filter(BusinessOwner.email == email).first():
         raise HTTPException(status_code=409, detail="이미 등록된 이메일입니다. 로그인해 주세요.")
@@ -109,20 +116,20 @@ def owner_register(payload: OwnerRegisterIn, db: Session = Depends(get_db)) -> d
     db.add(owner)
     db.commit()
     db.refresh(owner)
-    session = _issue_session(db, owner)
-    return _session_payload(db, owner, session)
+    session, raw_token = _issue_session(db, owner)
+    return _session_payload(db, owner, session, raw_token)
 
 
 @router.post("/api/public/owner/login")
 def owner_login(payload: OwnerLoginIn, db: Session = Depends(get_db)) -> dict:
     email = normalize_email(str(payload.email))
-    if not has_recent_email_verification(db, email):
+    if not verify_email_session(db, email, payload.verification_token):
         raise HTTPException(status_code=403, detail="로그인 전 이메일 인증이 필요합니다.")
     owner = db.query(BusinessOwner).filter(BusinessOwner.email == email).first()
     if not owner:
         raise HTTPException(status_code=404, detail="등록된 업장이 없는 이메일입니다. 먼저 업장을 등록해 주세요.")
-    session = _issue_session(db, owner)
-    return _session_payload(db, owner, session)
+    session, raw_token = _issue_session(db, owner)
+    return _session_payload(db, owner, session, raw_token)
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +151,7 @@ def owner_logout(
     x_owner_token: str = Header(..., alias="X-Owner-Token"),
     db: Session = Depends(get_db),
 ) -> dict:
-    db.query(OwnerSession).filter(OwnerSession.token == x_owner_token).delete(synchronize_session=False)
+    db.query(OwnerSession).filter(OwnerSession.token == _hash_token(x_owner_token)).delete(synchronize_session=False)
     db.commit()
     return {"ok": True}
 
