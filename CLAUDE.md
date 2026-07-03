@@ -70,7 +70,9 @@ restaurant_booking.db  # SQLite database (auto-seeded on first run)
 - If `staff_id` given, staff double-booking is also rejected
 - `party_size` required only for `business_type == "restaurant"`; restaurants get a mock deposit (`DEPOSIT_PER_PERSON × party_size`, status `pending`)
 - Public appointment/waitlist creation requires a recent email verification (same gate as v1)
-- `GET /api/public/businesses/{id}/availability?service_id=&day=` computes candidate start times (30-min steps within per-type opening hours) and filters past times using the business's own `timezone` (default `Australia/Melbourne`)
+- `GET /api/public/businesses/{id}/availability?service_id=&day=&staff_id=` computes candidate start times (30-min steps within the business's `BusinessHour` rows — weekday-based, split shifts allowed, no rows for a weekday = closed; businesses without any rows fall back to per-type defaults). Past times filtered by the business's own `timezone`. With `staff_id`, that staff member must also be free.
+- **Restaurant deposits**: restaurant appointments are created `pending` with an `AppointmentPayment` (TTL `PAYMENT_TTL_SECONDS`); `POST /api/public/v2/payments/{token}/complete` confirms. Expiry (`expire_v2_payments` in engine_tick) cancels the appointment and dispatches the waitlist. Other business types confirm instantly.
+- Owner endpoints `GET/PUT /api/owner/business-hours` manage the weekly schedule (UI: 영업시간 editor on /owner)
 - Demo seed (`seed_v2_demo_data`): Mosu Seoul (restaurant), Atelier Hair (hair_salon), Muse Nail Studio (nail_salon)
 
 ### v2 waitlist offer flow (`app/routes_v2.py`, mirrors the v1 claim state machine)

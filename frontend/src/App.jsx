@@ -92,6 +92,8 @@ function GuestPage() {
   const [selBizId, setSelBizId] = useState("");
   const [services, setServices] = useState([]);
   const [selServiceId, setSelServiceId] = useState("");
+  const [staffList, setStaffList] = useState([]);
+  const [selStaffId, setSelStaffId] = useState(""); // "" = 담당자 무관
   const [loading, setLoading] = useState(true);
 
   // modal state
@@ -171,9 +173,9 @@ function GuestPage() {
   const selService = services.find(s => String(s.id) === String(selServiceId));
   const deposit = selParty * DEPOSIT_PER_PERSON;
 
-  // load services when the business changes
+  // load services + staff when the business changes
   useEffect(() => {
-    if (!selBizId) { setServices([]); return; }
+    if (!selBizId) { setServices([]); setStaffList([]); return; }
     let active = true;
     apiFetch(`/api/public/businesses/${selBizId}/services`).then(data => {
       if (!active) return;
@@ -182,6 +184,11 @@ function GuestPage() {
       setWaitServiceId(String(data[0]?.id || ""));
       setSelTime(null);
     }).catch(() => {});
+    apiFetch(`/api/public/businesses/${selBizId}/staff`).then(data => {
+      if (!active) return;
+      setStaffList(data);
+      setSelStaffId("");
+    }).catch(() => { if (active) setStaffList([]); });
     return () => { active = false; };
   }, [selBizId]);
 
@@ -195,6 +202,7 @@ function GuestPage() {
     setAvailLoading(true);
     const params = new URLSearchParams({ service_id: selServiceId, day: selDay });
     if (isRestaurant) params.set("party_size", String(selParty));
+    if (selStaffId) params.set("staff_id", selStaffId);
     apiFetch(`/api/public/businesses/${selBizId}/availability?${params}`)
       .then(data => {
         if (!active) return;
@@ -205,7 +213,7 @@ function GuestPage() {
       .catch(() => { if (active) setAvail([]); })
       .finally(() => { if (active) setAvailLoading(false); });
     return () => { active = false; };
-  }, [selBizId, selServiceId, selDay, selParty, isRestaurant, services]);
+  }, [selBizId, selServiceId, selDay, selParty, isRestaurant, services, selStaffId]);
 
   function openBooking(bizId) {
     if (bizId) setSelBizId(String(bizId));
@@ -258,6 +266,7 @@ function GuestPage() {
         { method: "POST", body: JSON.stringify({
           service_id: Number(selServiceId),
           start_time: `${selDay}T${selTime}:00`,
+          staff_id: selStaffId ? Number(selStaffId) : null,
           party_size: isRestaurant ? selParty : null,
           customer_name: guestName,
           customer_email: guestEmail,
@@ -269,6 +278,10 @@ function GuestPage() {
         setModalMsg(null);
         setModal("waitlist_auto");
         return;
+      }
+      // Restaurant deposits: complete the mock payment in the same flow (v1-style)
+      if (result.status === "payment_required" && result.payment_token) {
+        await apiFetch(`/api/public/v2/payments/${result.payment_token}/complete`, { method: "POST" });
       }
       setBooking({
         business: selBiz?.name,
@@ -496,6 +509,22 @@ function GuestPage() {
                         </div>
                       ))}
                     </div>
+
+                    {staffList.length > 0 && (
+                      <>
+                        <span className="sel-label">담당자 (선택)</span>
+                        <div className="party-chips">
+                          <div className={`party-chip ${selStaffId === "" ? "sel" : ""}`}
+                            onClick={() => setSelStaffId("")}>무관</div>
+                          {staffList.map(s => (
+                            <div key={s.id} className={`party-chip ${String(selStaffId) === String(s.id) ? "sel" : ""}`}
+                              onClick={() => setSelStaffId(String(s.id))}>
+                              {s.display_name}
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
 
                     <span className="sel-label">날짜 선택</span>
                     <div className="slot-date-grid">
@@ -954,6 +983,10 @@ function ClaimPage({ token }) {
     try {
       if (claim?.kind === "v2") {
         const result = await apiFetch(`/api/public/v2/claims/${token}/accept`, { method: "POST" });
+        if (result.status === "payment_required" && result.payment_token) {
+          window.location.href = `/pay/${result.payment_token}`;
+          return;
+        }
         setClaim(c => ({ ...c, status: "accepted" }));
         setMessage({ kind: "info", text: `예약이 확정되었습니다. (예약 번호 #${result.appointment.id})` });
         return;
@@ -1003,13 +1036,13 @@ function ClaimPage({ token }) {
               ))}
             </div>
             <p style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 15, color: "var(--sepia-mid)", lineHeight: 1.7, marginBottom: 24 }}>
-              {claim.kind === "v2"
+              {claim.kind === "v2" && claim.business_type !== "restaurant"
                 ? "오퍼를 수락하면 예약이 즉시 확정됩니다."
                 : "오퍼를 수락하면 보증금 결제 단계로 이동합니다. 결제가 완료되면 예약이 확정됩니다."}
             </p>
             {claim.status === "active" ? (
               <button className="luxury-action-btn gold" onClick={acceptClaim}>
-                {claim.kind === "v2" ? "오퍼 수락 (예약 확정)" : "오퍼 수락 후 결제"}
+                {claim.kind === "v2" && claim.business_type !== "restaurant" ? "오퍼 수락 (예약 확정)" : "오퍼 수락 후 결제"}
               </button>
             ) : (
               <a className="luxury-secondary-btn" href="/">홈으로 돌아가기</a>
@@ -1023,7 +1056,7 @@ function ClaimPage({ token }) {
   );
 }
 
-// ── PAYMENT PAGE ────────────────────────────────────────────
+// ── PAYMENT PAGE (v1 reservations + v2 appointment deposits) ──
 function PaymentPage({ token }) {
   const [payment, setPayment] = useState(null);
   const [message, setMessage] = useState(null);
@@ -1031,22 +1064,55 @@ function PaymentPage({ token }) {
 
   useEffect(() => {
     let active = true;
-    apiFetch(`/api/public/payments/${token}`)
-      .then(data => { if (active) setPayment(data); })
-      .catch(e => { if (active) setMessage({ kind: "error", text: e.message }); })
-      .finally(() => { if (active) setLoading(false); });
+    (async () => {
+      try {
+        const data = await apiFetch(`/api/public/payments/${token}`);
+        if (active) setPayment({ kind: "v1", ...data });
+      } catch (_) {
+        try {
+          const data = await apiFetch(`/api/public/v2/payments/${token}`);
+          if (active) setPayment({ kind: "v2", ...data });
+        } catch (e) {
+          if (active) setMessage({ kind: "error", text: e.message });
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
     return () => { active = false; };
   }, [token]);
 
   async function completePayment() {
     setMessage(null);
     try {
-      await apiFetch(`/api/public/payments/${token}/complete`, { method: "POST" });
-      const data = await apiFetch(`/api/public/payments/${token}`);
-      setPayment(data);
+      if (payment?.kind === "v2") {
+        await apiFetch(`/api/public/v2/payments/${token}/complete`, { method: "POST" });
+        const data = await apiFetch(`/api/public/v2/payments/${token}`);
+        setPayment({ kind: "v2", ...data });
+      } else {
+        await apiFetch(`/api/public/payments/${token}/complete`, { method: "POST" });
+        const data = await apiFetch(`/api/public/payments/${token}`);
+        setPayment({ kind: "v1", ...data });
+      }
       setMessage({ kind: "info", text: "결제가 완료되어 예약이 확정됐습니다." });
     } catch (e) { setMessage({ kind: "error", text: e.message }); }
   }
+
+  const rows = payment ? (payment.kind === "v2" ? [
+    ["매장", payment.business_name],
+    ["예약 번호", `#${payment.appointment_id}`],
+    ["일시", fmtDT(payment.start_time)],
+    payment.party_size ? ["인원", `${payment.party_size}명`] : null,
+    ["결제 금액", `${Number(payment.amount).toLocaleString()} KRW`],
+    ["상태", payment.status],
+    ["결제 만료", payment.expires_at.replace("T", " ").slice(0, 16) + " UTC"],
+  ].filter(Boolean) : [
+    ["예약 번호", `#${payment.reservation_id}`],
+    ["결제 금액", `${Number(payment.amount).toLocaleString()} KRW`],
+    ["테이블", (payment.tables || []).join(", ") || "-"],
+    ["상태", payment.status],
+    ["결제 만료", payment.expires_at.replace("T", " ").slice(0, 16) + " UTC"],
+  ]) : [];
 
   return (
     <div className="luxury-page">
@@ -1063,13 +1129,7 @@ function PaymentPage({ token }) {
         ) : payment ? (
           <>
             <div className="luxury-info-card">
-              {[
-                ["예약 번호", `#${payment.reservation_id}`],
-                ["결제 금액", `${Number(payment.amount).toLocaleString()} KRW`],
-                ["테이블", (payment.tables || []).join(", ") || "-"],
-                ["상태", payment.status],
-                ["결제 만료", payment.expires_at.replace("T", " ").slice(0, 16) + " UTC"],
-              ].map(([l, v]) => (
+              {rows.map(([l, v]) => (
                 <div key={l} className="luxury-info-row">
                   <span className="luxury-info-lbl">{l}</span>
                   <span className="luxury-info-val">{v}</span>
@@ -1366,6 +1426,11 @@ function OwnerPage() {
   const [resourceForm, setResourceForm] = useState({ name: "", resource_type: "chair", capacity: "" });
   const [staffForm, setStaffForm] = useState({ display_name: "", role: "" });
 
+  // business hours editor
+  const [hoursRows, setHoursRows] = useState([]);
+  const [defaultsActive, setDefaultsActive] = useState(true);
+  const [defaultHours, setDefaultHours] = useState([]);
+
   const authed = { headers: { "X-Owner-Token": token } };
 
   function dropSession() {
@@ -1379,11 +1444,25 @@ function OwnerPage() {
     try {
       const d = await apiFetch("/api/owner/dashboard", authed);
       setDash(d);
+      const h = await apiFetch("/api/owner/business-hours", authed);
+      setHoursRows(h.hours);
+      setDefaultsActive(h.defaults_active);
+      setDefaultHours(h.default_hours || []);
       setMsg(nextMsg || null);
     } catch (e) {
       setMsg({ kind: "error", text: e.message });
       if (e.message.includes("로그인") || e.message.includes("session")) dropSession();
     } finally { setLoading(false); }
+  }
+
+  async function saveHours() {
+    if (!hoursRows.length) { setMsg({ kind: "error", text: "최소 1개의 영업시간이 필요합니다." }); return; }
+    try {
+      await apiFetch("/api/owner/business-hours", { method: "PUT", body: JSON.stringify({
+        hours: hoursRows.map(r => ({ weekday: Number(r.weekday), open_time: r.open_time, close_time: r.close_time })),
+      }), ...authed });
+      await refresh({ kind: "info", text: "영업시간 저장 완료." });
+    } catch (e) { setMsg({ kind: "error", text: e.message }); }
   }
 
   useEffect(() => { refresh(); }, [token]);
@@ -1611,6 +1690,38 @@ function OwnerPage() {
                   <div className="admin-field"><label>역할</label><input value={staffForm.role} onChange={e => setStaffForm(c => ({ ...c, role: e.target.value }))} placeholder="예: designer" /></div>
                   <button className="admin-btn" type="submit">추가</button>
                 </form>
+              </div>
+            </div>
+
+            <div className="admin-section">
+              <div className="admin-section-title">영업시간</div>
+              <div className="admin-card">
+                {defaultsActive && (
+                  <div style={{ fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-mid)", fontSize: 15, marginBottom: 12 }}>
+                    현재 업종 기본 영업시간 사용 중{defaultHours.length ? ` (${defaultHours.map(h => `${h.open_time}–${h.close_time}`).join(", ")})` : ""}.
+                    아래에서 요일별 영업시간을 직접 설정할 수 있습니다. 설정하지 않은 요일은 휴무일이 됩니다.
+                  </div>
+                )}
+                {hoursRows.map((row, i) => (
+                  <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+                    <select value={row.weekday}
+                      onChange={e => setHoursRows(rows => rows.map((r, j) => j === i ? { ...r, weekday: Number(e.target.value) } : r))}>
+                      {["월", "화", "수", "목", "금", "토", "일"].map((d, wd) => <option key={wd} value={wd}>{d}</option>)}
+                    </select>
+                    <input type="time" value={row.open_time}
+                      onChange={e => setHoursRows(rows => rows.map((r, j) => j === i ? { ...r, open_time: e.target.value } : r))} />
+                    <span style={{ color: "var(--sepia-mid)" }}>–</span>
+                    <input type="time" value={row.close_time}
+                      onChange={e => setHoursRows(rows => rows.map((r, j) => j === i ? { ...r, close_time: e.target.value } : r))} />
+                    <button className="admin-btn small danger" type="button"
+                      onClick={() => setHoursRows(rows => rows.filter((_, j) => j !== i))}>삭제</button>
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                  <button className="admin-btn ghost" type="button"
+                    onClick={() => setHoursRows(rows => [...rows, { weekday: 0, open_time: "10:00", close_time: "20:00" }])}>+ 시간 추가</button>
+                  <button className="admin-btn" type="button" onClick={saveHours} disabled={!hoursRows.length}>저장</button>
+                </div>
               </div>
             </div>
 

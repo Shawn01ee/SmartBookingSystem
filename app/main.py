@@ -49,7 +49,7 @@ from .schemas import (
     WaitlistCreate,
 )
 from .routes_owner import router as owner_router, seed_demo_owners
-from .routes_v2 import expire_v2_claims, router as v2_router, seed_v2_demo_data
+from .routes_v2 import expire_v2_claims, expire_v2_payments, router as v2_router, seed_v2_demo_data
 from .table_assignment import refresh_slot_open_state
 
 
@@ -393,6 +393,7 @@ def engine_tick() -> None:
         expire_claims_and_escalate(db)
         expire_payments_and_release(db)
         expire_v2_claims(db)
+        expire_v2_payments(db)
     finally:
         db.close()
 
@@ -923,7 +924,14 @@ def admin_run_engine(
     claims = expire_claims_and_escalate(db)
     payments = expire_payments_and_release(db)
     v2_claims = expire_v2_claims(db)
-    return {"ok": True, "expired_claims": claims, "expired_payments": payments, "expired_v2_claims": v2_claims}
+    v2_payments = expire_v2_payments(db)
+    return {
+        "ok": True,
+        "expired_claims": claims,
+        "expired_payments": payments,
+        "expired_v2_claims": v2_claims,
+        "expired_v2_payments": v2_payments,
+    }
 
 
 def spa() -> FileResponse:

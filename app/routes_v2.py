@@ -18,6 +18,7 @@ from .config import (
     APP_BASE_URL,
     CLAIM_TTL_SECONDS,
     DEPOSIT_PER_PERSON,
+    PAYMENT_TTL_SECONDS,
 )
 from .db import SessionLocal
 from .emailer import send_email
@@ -25,8 +26,10 @@ from .engine import normalize_email, normalize_phone, utcnow, verify_email_sessi
 from .models import (
     Appointment,
     AppointmentClaim,
+    AppointmentPayment,
     AppointmentResource,
     Business,
+    BusinessHour,
     BusinessWaitlistRequest,
     Customer,
     NotificationLog,
@@ -48,9 +51,27 @@ router = APIRouter()
 ACTIVE_APPOINTMENT_STATUSES = ["pending", "confirmed"]
 
 AVAILABILITY_STEP_MINUTES = 30
-# MVP opening hours until BusinessHour rows exist
+# Fallback opening hours for businesses without BusinessHour rows
 BUSINESS_HOURS = {"restaurant": [(time(12, 0), time(15, 0)), (time(18, 0), time(22, 0))]}
 DEFAULT_HOURS = [(time(10, 0), time(20, 0))]
+
+
+def default_hours_for(business: Business) -> list[tuple[time, time]]:
+    return BUSINESS_HOURS.get(business.business_type, DEFAULT_HOURS)
+
+
+def business_windows(db: Session, business: Business, day: date) -> list[tuple[time, time]]:
+    """Opening windows for a given day: configured BusinessHour rows, else per-type defaults."""
+    rows = (
+        db.query(BusinessHour)
+        .filter(BusinessHour.business_id == business.id, BusinessHour.weekday == day.weekday())
+        .order_by(BusinessHour.open_time.asc())
+        .all()
+    )
+    if db.query(BusinessHour).filter(BusinessHour.business_id == business.id).first():
+        # Business has configured hours: a weekday without rows is a closed day
+        return [(row.open_time, row.close_time) for row in rows]
+    return default_hours_for(business)
 
 
 def _business_now(business: Business) -> datetime:
@@ -198,6 +219,8 @@ def _confirm_appointment(
     staff_id: int | None = None,
     notes: str | None = None,
 ) -> Appointment:
+    """Create an appointment. Restaurants start as `pending` with a deposit
+    payment still to be completed; other business types confirm instantly."""
     deposit_required = business.business_type == "restaurant"
     appointment = Appointment(
         business_id=business.id,
@@ -207,7 +230,7 @@ def _confirm_appointment(
         start_time=start_time,
         end_time=end_time,
         party_size=party_size,
-        status="confirmed",
+        status="pending" if deposit_required else "confirmed",
         deposit_required=deposit_required,
         deposit_amount_cents=(DEPOSIT_PER_PERSON * party_size) if deposit_required and party_size else None,
         deposit_status="pending" if deposit_required else "not_required",
@@ -219,6 +242,34 @@ def _confirm_appointment(
     db.commit()
     db.refresh(appointment)
     return appointment
+
+
+def _create_deposit_payment(db: Session, appointment: Appointment) -> AppointmentPayment:
+    payment = AppointmentPayment(
+        token=secrets.token_urlsafe(24),
+        appointment_id=appointment.id,
+        amount=appointment.deposit_amount_cents or 0,
+        status="pending",
+        expires_at=utcnow() + timedelta(seconds=PAYMENT_TTL_SECONDS),
+    )
+    db.add(payment)
+    db.commit()
+    db.refresh(payment)
+    return payment
+
+
+def _appointment_booking_response(db: Session, appointment: Appointment) -> dict:
+    """ok-response for a new appointment; restaurants get a payment step."""
+    if appointment.deposit_required:
+        payment = _create_deposit_payment(db, appointment)
+        return {
+            "ok": True,
+            "status": "payment_required",
+            "payment_token": payment.token,
+            "amount": payment.amount,
+            "appointment": serialize_appointment(db, appointment),
+        }
+    return {"ok": True, "status": "confirmed", "appointment": serialize_appointment(db, appointment)}
 
 
 # ---------------------------------------------------------------------------
@@ -479,29 +530,37 @@ def business_availability(
     service_id: int,
     day: date,
     party_size: int | None = None,
+    staff_id: int | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
-    """Candidate start times for a service on a day, with per-slot availability."""
+    """Candidate start times for a service on a day, with per-slot availability.
+    When staff_id is given, that staff member must also be free."""
     business = db.get(Business, business_id)
     if not business:
         raise HTTPException(status_code=404, detail="Business not found")
     service = db.get(Service, service_id)
     if not service or service.business_id != business_id or not service.is_active:
         raise HTTPException(status_code=400, detail="Invalid service")
+    if staff_id is not None:
+        staff = db.get(Staff, staff_id)
+        if not staff or staff.business_id != business_id or not staff.is_active:
+            raise HTTPException(status_code=400, detail="Invalid staff")
 
     total_minutes = service.duration_minutes + service.buffer_minutes
     now = _business_now(business)
     slots = []
-    for open_time, close_time in BUSINESS_HOURS.get(business.business_type, DEFAULT_HOURS):
+    for open_time, close_time in business_windows(db, business, day):
         cursor = datetime.combine(day, open_time)
         closing = datetime.combine(day, close_time)
         while cursor + timedelta(minutes=total_minutes) <= closing:
             if cursor > now:
                 end = cursor + timedelta(minutes=total_minutes)
                 free = find_free_resource(db, business_id, cursor, end, party_size) is not None
+                if free and staff_id is not None:
+                    free = not staff_has_conflict(db, staff_id, cursor, end)
                 slots.append({"start_time": cursor.strftime("%H:%M"), "available": free})
             cursor += timedelta(minutes=AVAILABILITY_STEP_MINUTES)
-    return {"day": day.isoformat(), "service_id": service_id, "slots": slots}
+    return {"day": day.isoformat(), "service_id": service_id, "staff_id": staff_id, "slots": slots}
 
 
 @router.post("/api/public/businesses/{business_id}/appointments")
@@ -574,7 +633,7 @@ def create_appointment(
         start_time, end_time, payload.party_size,
         staff_id=payload.staff_id, notes=payload.notes,
     )
-    return {"ok": True, "status": "confirmed", "appointment": serialize_appointment(db, appointment)}
+    return _appointment_booking_response(db, appointment)
 
 
 @router.post("/api/public/businesses/{business_id}/waitlist")
@@ -689,7 +748,75 @@ def accept_v2_claim(token: str, db: Session = Depends(get_db)) -> dict:
     claim.status = "accepted"
     waitlist.status = "fulfilled"
     db.commit()
+    return _appointment_booking_response(db, appointment)
+
+
+@router.get("/api/public/v2/payments/{token}")
+def get_v2_payment(token: str, db: Session = Depends(get_db)) -> dict:
+    payment = db.query(AppointmentPayment).filter(AppointmentPayment.token == token).first()
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    appointment = db.get(Appointment, payment.appointment_id)
+    business = db.get(Business, appointment.business_id) if appointment else None
+    customer = db.get(Customer, appointment.customer_id) if appointment else None
+    return {
+        "token": payment.token,
+        "appointment_id": payment.appointment_id,
+        "amount": payment.amount,
+        "status": payment.status,
+        "expires_at": payment.expires_at.isoformat(),
+        "business_name": business.name if business else "—",
+        "start_time": appointment.start_time.isoformat() if appointment else None,
+        "party_size": appointment.party_size if appointment else None,
+        "customer_name": customer.name if customer else None,
+    }
+
+
+@router.post("/api/public/v2/payments/{token}/complete")
+def complete_v2_payment(token: str, db: Session = Depends(get_db)) -> dict:
+    payment = db.query(AppointmentPayment).filter(AppointmentPayment.token == token).first()
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    if payment.status != "pending":
+        raise HTTPException(status_code=400, detail=f"payment_not_pending:{payment.status}")
+    if payment.expires_at < utcnow():
+        payment.status = "expired"
+        db.commit()
+        raise HTTPException(status_code=400, detail="payment_expired")
+    appointment = db.get(Appointment, payment.appointment_id)
+    if not appointment or appointment.status != "pending":
+        payment.status = "failed"
+        db.commit()
+        raise HTTPException(status_code=400, detail="appointment_invalid")
+
+    payment.status = "paid"
+    appointment.status = "confirmed"
+    appointment.deposit_status = "paid"
+    db.commit()
     return {"ok": True, "appointment": serialize_appointment(db, appointment)}
+
+
+def expire_v2_payments(db: Session) -> int:
+    """Expire overdue deposit payments: cancel the pending appointment and
+    hand the freed window to the waitlist."""
+    payments = (
+        db.query(AppointmentPayment)
+        .filter(AppointmentPayment.status == "pending", AppointmentPayment.expires_at < utcnow())
+        .all()
+    )
+    processed = 0
+    for payment in payments:
+        payment.status = "expired"
+        appointment = db.get(Appointment, payment.appointment_id)
+        if appointment and appointment.status == "pending":
+            appointment.status = "cancelled"
+            appointment.deposit_status = "expired"
+            db.commit()
+            dispatch_v2_waitlist(db, appointment.business_id, appointment.start_time, appointment.end_time)
+        else:
+            db.commit()
+        processed += 1
+    return processed
 
 
 @router.get("/api/public/my-appointments")

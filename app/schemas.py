@@ -202,6 +202,16 @@ class AppointmentOut(BaseModel):
     resources: list[str]
 
 
+class BusinessHourIn(BaseModel):
+    weekday: int = Field(ge=0, le=6)
+    open_time: time
+    close_time: time
+
+
+class BusinessHoursUpdate(BaseModel):
+    hours: list[BusinessHourIn] = Field(min_length=1, max_length=32)
+
+
 class OwnerRegisterIn(BaseModel):
     business_name: str = Field(min_length=2, max_length=120)
     business_type: str = Field(pattern=BUSINESS_TYPE_PATTERN)

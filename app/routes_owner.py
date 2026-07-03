@@ -22,6 +22,7 @@ from .engine import normalize_email, utcnow, verify_email_session
 from .models import (
     Appointment,
     Business,
+    BusinessHour,
     BusinessOwner,
     BusinessWaitlistRequest,
     OwnerSession,
@@ -35,6 +36,7 @@ from .routes_v2 import (
     _create_v2_claim,
     _send_offer_email,
     business_dashboard_card,
+    default_hours_for,
     dispatch_v2_waitlist,
     find_free_resource,
     get_db,
@@ -44,7 +46,14 @@ from .routes_v2 import (
     serialize_service,
     serialize_staff,
 )
-from .schemas import OwnerLoginIn, OwnerRegisterIn, ResourceCreate, ServiceCreate, StaffCreate
+from .schemas import (
+    BusinessHoursUpdate,
+    OwnerLoginIn,
+    OwnerRegisterIn,
+    ResourceCreate,
+    ServiceCreate,
+    StaffCreate,
+)
 
 router = APIRouter()
 
@@ -226,6 +235,54 @@ def owner_create_staff(
     db.commit()
     db.refresh(staff)
     return {"ok": True, "staff": serialize_staff(staff)}
+
+
+@router.get("/api/owner/business-hours")
+def owner_get_business_hours(
+    owner: BusinessOwner = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    business = db.get(Business, owner.business_id)
+    rows = (
+        db.query(BusinessHour)
+        .filter(BusinessHour.business_id == owner.business_id)
+        .order_by(BusinessHour.weekday.asc(), BusinessHour.open_time.asc())
+        .all()
+    )
+    return {
+        "hours": [
+            {"weekday": row.weekday, "open_time": row.open_time.strftime("%H:%M"), "close_time": row.close_time.strftime("%H:%M")}
+            for row in rows
+        ],
+        "defaults_active": not rows,
+        "default_hours": [
+            {"open_time": open_t.strftime("%H:%M"), "close_time": close_t.strftime("%H:%M")}
+            for open_t, close_t in default_hours_for(business)
+        ] if business else [],
+    }
+
+
+@router.put("/api/owner/business-hours")
+def owner_set_business_hours(
+    payload: BusinessHoursUpdate,
+    owner: BusinessOwner = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    for entry in payload.hours:
+        if entry.open_time >= entry.close_time:
+            raise HTTPException(status_code=400, detail="open_time must be before close_time")
+    db.query(BusinessHour).filter(BusinessHour.business_id == owner.business_id).delete(synchronize_session=False)
+    for entry in payload.hours:
+        db.add(
+            BusinessHour(
+                business_id=owner.business_id,
+                weekday=entry.weekday,
+                open_time=entry.open_time,
+                close_time=entry.close_time,
+            )
+        )
+    db.commit()
+    return {"ok": True, "count": len(payload.hours)}
 
 
 @router.post("/api/owner/appointments/{appointment_id}/status")

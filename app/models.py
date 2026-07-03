@@ -253,6 +253,33 @@ class AppointmentResource(Base):
     __table_args__ = (UniqueConstraint("appointment_id", "resource_id", name="uq_appointment_resource"),)
 
 
+class BusinessHour(Base):
+    """Opening window for one weekday; multiple rows allow split shifts (e.g. lunch/dinner).
+    Businesses without rows fall back to per-type defaults in routes_v2."""
+
+    __tablename__ = "business_hours"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id"), index=True)
+    weekday: Mapped[int] = mapped_column(Integer, index=True)  # 0=Mon … 6=Sun
+    open_time: Mapped[Time] = mapped_column(Time)
+    close_time: Mapped[Time] = mapped_column(Time)
+
+
+class AppointmentPayment(Base):
+    """Mock deposit payment for a v2 appointment (restaurant flow), with TTL."""
+
+    __tablename__ = "appointment_payments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    appointment_id: Mapped[int] = mapped_column(ForeignKey("appointments.id"), index=True)
+    amount: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class BusinessOwner(Base):
     """Owner account bound to one business; passwordless login via email verification codes."""
 
