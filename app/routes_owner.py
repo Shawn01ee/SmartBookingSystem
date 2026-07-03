@@ -369,7 +369,6 @@ def owner_delete_waitlist(
 DEMO_OWNERS = {
     "Mosu Seoul": ("mosu.owner@example.com", "Mosu Owner"),
     "Atelier Hair": ("atelier.owner@example.com", "Atelier Owner"),
-    "Muse Nail Studio": ("muse.owner@example.com", "Muse Owner"),
 }
 
 

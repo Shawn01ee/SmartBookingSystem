@@ -82,10 +82,12 @@ Keep the first v2 scope intentionally small:
 
 1. Restaurant
 2. Hair salon
-3. Nail salon
+
+Polish these two end-to-end before adding more types.
 
 Later possible types:
 
+- Nail salon
 - Massage shop
 - Beauty clinic
 - Tutoring studio
@@ -200,7 +202,7 @@ Recommended screen split:
 - Mock deposit for restaurant-style bookings
 - Appointment status changes: pending, confirmed, cancelled, completed, no_show
 - Basic admin dashboard
-- Demo data for restaurant, hair salon, nail salon
+- Demo data for restaurant and hair salon (nail salon deferred until these two are polished)
 
 ## MVP Excludes
 

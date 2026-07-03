@@ -48,7 +48,7 @@ conflict ⇔ new_start < existing_end AND new_end > existing_start
 
 ## MVP scope
 
-**지원 업종 (시드 데모 포함)**: Restaurant (Mosu Seoul) · Hair Salon (Atelier Hair) · Nail Salon (Muse Nail Studio)
+**지원 업종 (시드 데모 포함)**: Restaurant (Mosu Seoul) · Hair Salon (Atelier Hair) — 두 업종 완성 후 다른 업종 확장 예정 (`business_type` enum에는 nail_salon 등 유지)
 
 **포함**: Business/Service/Resource/Staff 생성(어드민), 고객 자동 생성·조회, 예약 생성 + 시간 충돌 검사, 리소스 자동 배정, 업종별 대기 등록, 이메일 인증, 보증금 모의 결제(레스토랑), 어드민 대시보드, 노쇼 상태 관리
 
@@ -86,7 +86,7 @@ conflict ⇔ new_start < existing_end AND new_end > existing_start
 | POST · DELETE | `/api/owner/waitlist/{id}/dispatch` · `/api/owner/waitlist/{id}` | 대기 오퍼 발송 · 삭제 |
 | POST | `/api/owner/logout` | 세션 종료 |
 
-사장님 대시보드 UI: `/owner` (데모 계정: `mosu.owner@example.com`, `atelier.owner@example.com`, `muse.owner@example.com` — 콘솔에 출력되는 인증 코드로 로그인)
+사장님 대시보드 UI: `/owner` (데모 계정: `mosu.owner@example.com`, `atelier.owner@example.com` — 콘솔에 출력되는 인증 코드로 로그인)
 
 ### Admin — 플랫폼 관리자 (`X-Admin-Token` 헤더 필요)
 | Method | Path | 설명 |
@@ -121,7 +121,7 @@ v1 레스토랑 전용 엔드포인트(`/api/public/restaurants/*`, `/api/admin/
 # Backend
 uv sync
 uv run uvicorn app.main:app --reload
-# → http://127.0.0.1:8000  (시드: 레스토랑 + 미용실 + 네일샵 데모)
+# → http://127.0.0.1:8000  (시드: 레스토랑 + 미용실 데모)
 
 # Frontend (개발 서버)
 cd frontend

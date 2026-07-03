@@ -30,9 +30,11 @@ from .models import (
     AppointmentResource,
     Business,
     BusinessHour,
+    BusinessOwner,
     BusinessWaitlistRequest,
     Customer,
     NotificationLog,
+    OwnerSession,
     Resource,
     Service,
     Staff,
@@ -1108,6 +1110,34 @@ DEMO_SERVICE_WINDOWS = {
     "Dinner Course": (time(18, 0), time(22, 0)),
 }
 
+# MVP focuses on restaurant + hair salon; retired demo businesses are removed
+# from existing databases at startup.
+RETIRED_DEMO_BUSINESSES = ["Muse Nail Studio"]
+
+
+def _remove_demo_business(db: Session, name: str) -> None:
+    business = db.query(Business).filter(Business.name == name).first()
+    if not business:
+        return
+    appointment_ids = [a.id for a in db.query(Appointment.id).filter(Appointment.business_id == business.id).all()]
+    if appointment_ids:
+        db.query(AppointmentPayment).filter(AppointmentPayment.appointment_id.in_(appointment_ids)).delete(synchronize_session=False)
+        db.query(AppointmentResource).filter(AppointmentResource.appointment_id.in_(appointment_ids)).delete(synchronize_session=False)
+        db.query(Appointment).filter(Appointment.id.in_(appointment_ids)).delete(synchronize_session=False)
+    db.query(AppointmentClaim).filter(AppointmentClaim.business_id == business.id).delete(synchronize_session=False)
+    db.query(BusinessWaitlistRequest).filter(BusinessWaitlistRequest.business_id == business.id).delete(synchronize_session=False)
+    db.query(Customer).filter(Customer.business_id == business.id).delete(synchronize_session=False)
+    db.query(Service).filter(Service.business_id == business.id).delete(synchronize_session=False)
+    db.query(Resource).filter(Resource.business_id == business.id).delete(synchronize_session=False)
+    db.query(Staff).filter(Staff.business_id == business.id).delete(synchronize_session=False)
+    db.query(BusinessHour).filter(BusinessHour.business_id == business.id).delete(synchronize_session=False)
+    owner_ids = [o.id for o in db.query(BusinessOwner.id).filter(BusinessOwner.business_id == business.id).all()]
+    if owner_ids:
+        db.query(OwnerSession).filter(OwnerSession.owner_id.in_(owner_ids)).delete(synchronize_session=False)
+        db.query(BusinessOwner).filter(BusinessOwner.id.in_(owner_ids)).delete(synchronize_session=False)
+    db.delete(business)
+    db.commit()
+
 
 def _backfill_demo_service_windows(db: Session) -> None:
     """Attach lunch/dinner windows to demo courses seeded before the column existed."""
@@ -1122,6 +1152,8 @@ def _backfill_demo_service_windows(db: Session) -> None:
 
 
 def seed_v2_demo_data(db: Session) -> None:
+    for name in RETIRED_DEMO_BUSINESSES:
+        _remove_demo_business(db, name)
     if db.query(Business).first():
         _backfill_demo_service_windows(db)
         return
@@ -1140,14 +1172,7 @@ def seed_v2_demo_data(db: Session) -> None:
         contact_email="hello@atelierhair.local",
         timezone="Australia/Melbourne",
     )
-    nail = Business(
-        name="Muse Nail Studio",
-        business_type="nail_salon",
-        description="Demo nail salon with two stations.",
-        contact_email="hello@musenail.local",
-        timezone="Australia/Melbourne",
-    )
-    db.add_all([restaurant, salon, nail])
+    db.add_all([restaurant, salon])
     db.flush()
 
     db.add_all(
@@ -1172,13 +1197,6 @@ def seed_v2_demo_data(db: Session) -> None:
             Resource(business_id=salon.id, resource_type="chair", name="Chair 3"),
             Staff(business_id=salon.id, display_name="Designer Lee", role="designer"),
             Staff(business_id=salon.id, display_name="Designer Park", role="designer"),
-            # Nail salon: services + stations + artists
-            Service(business_id=nail.id, name="Gel Nail", duration_minutes=60, buffer_minutes=10, price_cents=60000),
-            Service(business_id=nail.id, name="Gel Removal + New Set", duration_minutes=90, buffer_minutes=10, price_cents=85000),
-            Resource(business_id=nail.id, resource_type="station", name="Station 1"),
-            Resource(business_id=nail.id, resource_type="station", name="Station 2"),
-            Staff(business_id=nail.id, display_name="Artist Choi", role="nail_artist"),
-            Staff(business_id=nail.id, display_name="Artist Han", role="nail_artist"),
         ]
     )
     db.commit()

@@ -73,7 +73,7 @@ restaurant_booking.db  # SQLite database (auto-seeded on first run)
 - `GET /api/public/businesses/{id}/availability?service_id=&day=&staff_id=` computes candidate start times (30-min steps within the business's `BusinessHour` rows — weekday-based, split shifts allowed, no rows for a weekday = closed; businesses without any rows fall back to per-type defaults). Past times filtered by the business's own `timezone`. With `staff_id`, that staff member must also be free.
 - **Restaurant deposits**: restaurant appointments are created `pending` with an `AppointmentPayment` (TTL `PAYMENT_TTL_SECONDS`); `POST /api/public/v2/payments/{token}/complete` confirms. Expiry (`expire_v2_payments` in engine_tick) cancels the appointment and dispatches the waitlist. Other business types confirm instantly.
 - Owner endpoints `GET/PUT /api/owner/business-hours` manage the weekly schedule (UI: 영업시간 editor on /owner)
-- Demo seed (`seed_v2_demo_data`): Mosu Seoul (restaurant), Atelier Hair (hair_salon), Muse Nail Studio (nail_salon)
+- Demo seed (`seed_v2_demo_data`): Mosu Seoul (restaurant), Atelier Hair (hair_salon). MVP focuses on these two; `RETIRED_DEMO_BUSINESSES` removes retired demos (e.g. Muse Nail Studio) from existing DBs at startup
 
 ### v2 waitlist offer flow (`app/routes_v2.py`, mirrors the v1 claim state machine)
 - Admin sets an active appointment to `cancelled`/`no_show` → `dispatch_v2_waitlist` offers the freed window to the oldest overlapping active `BusinessWaitlistRequest`
@@ -124,7 +124,7 @@ Three auth tiers: guests (email verification per booking), **business owners** (
 - Register/login are passwordless: both require a recent email verification (same 6-digit code flow guests use), then issue an opaque `OwnerSession` token (TTL `OWNER_SESSION_TTL_SECONDS`, default 7 days)
 - `POST /api/public/owner/register` creates Business + BusinessOwner + session in one step; one business per owner email (unique)
 - All `/api/owner/*` endpoints resolve the session to `owner.business_id` and only touch that business (dashboard, services/resources/staff creation, appointment status changes with waitlist dispatch, waitlist dispatch/delete, logout)
-- Owner dashboard UI at `/owner`; demo owners seeded: `mosu.owner@example.com`, `atelier.owner@example.com`, `muse.owner@example.com` (login with console-printed codes)
+- Owner dashboard UI at `/owner`; demo owners seeded: `mosu.owner@example.com`, `atelier.owner@example.com` (login with console-printed codes)
 
 ### Admin API
 All admin endpoints require the header `X-Admin-Token: <ADMIN_TOKEN>`. Key endpoints:
