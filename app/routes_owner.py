@@ -25,6 +25,7 @@ from .models import (
     BusinessHour,
     BusinessOwner,
     BusinessWaitlistRequest,
+    Customer,
     OwnerSession,
     Resource,
     Service,
@@ -233,6 +234,50 @@ def owner_create_staff(
     db.commit()
     db.refresh(staff)
     return {"ok": True, "staff": serialize_staff(staff)}
+
+
+@router.get("/api/owner/customers")
+def owner_list_customers(
+    owner: BusinessOwner = Depends(require_owner),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Customer history for the owner's business: visit / no-show counts per customer."""
+    customers = (
+        db.query(Customer)
+        .filter(Customer.business_id == owner.business_id)
+        .order_by(Customer.created_at.desc())
+        .all()
+    )
+    appointments = (
+        db.query(Appointment.customer_id, Appointment.status, Appointment.start_time)
+        .filter(Appointment.business_id == owner.business_id)
+        .all()
+    )
+    stats: dict[int, dict] = {}
+    for customer_id, status, start_time in appointments:
+        entry = stats.setdefault(customer_id, {"total": 0, "completed": 0, "no_show": 0, "cancelled": 0, "last_visit": None})
+        entry["total"] += 1
+        if status in ("completed", "no_show", "cancelled"):
+            entry[status] += 1
+        if status in ("completed", "confirmed") and (entry["last_visit"] is None or start_time > entry["last_visit"]):
+            entry["last_visit"] = start_time
+    return {
+        "customers": [
+            {
+                "id": customer.id,
+                "name": customer.name,
+                "email": customer.email,
+                "phone_number": customer.phone_number,
+                "total_appointments": stats.get(customer.id, {}).get("total", 0),
+                "completed": stats.get(customer.id, {}).get("completed", 0),
+                "no_shows": stats.get(customer.id, {}).get("no_show", 0),
+                "cancelled": stats.get(customer.id, {}).get("cancelled", 0),
+                "last_visit": stats.get(customer.id, {}).get("last_visit").isoformat()
+                if stats.get(customer.id, {}).get("last_visit") else None,
+            }
+            for customer in customers
+        ]
+    }
 
 
 @router.get("/api/owner/business-hours")

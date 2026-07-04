@@ -354,6 +354,18 @@ function GuestPage() {
     } catch (e) { setWaitMsg({ kind: "error", text: e.message }); }
   }
 
+  async function cancelMyAppointment(id) {
+    if (!confirm("이 예약을 취소하시겠습니까? 결제된 보증금은 환불 처리됩니다.")) return;
+    try {
+      await apiFetch(`/api/public/appointments/${id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ email: normalizeEmail(myEmail), verification_token: myVerToken }),
+      });
+      await fetchMyAppointments();
+      setMyMsg({ kind: "info", text: "예약이 취소되었습니다." });
+    } catch (e) { setMyMsg({ kind: "error", text: e.message }); }
+  }
+
   async function fetchMyAppointments() {
     const n = normalizeEmail(myEmail);
     if (!n) { setMyMsg({ kind: "error", text: "이메일을 입력해 주세요." }); return; }
@@ -418,7 +430,7 @@ function GuestPage() {
           </div>
           <div className="hero-bottom">
             <div className="hero-desc">
-              레스토랑 · 헤어살롱 · 네일샵.<br />예약제 비즈니스를 위한 하나의 예약 운영 플랫폼.
+              레스토랑 · 헤어살롱.<br />예약제 비즈니스를 위한 하나의 예약 운영 플랫폼.
             </div>
             <div className="hero-cta">
               <button className="btn-ghost-light" onClick={() => openBooking()}>예약하기</button>
@@ -777,6 +789,10 @@ function GuestPage() {
                               {a.party_size ? <span>👤 {a.party_size}명</span> : null}
                             </div>
                             <div className="my-res-sub">{a.service_name}{a.resources.length ? ` · ${a.resources.join(", ")}` : ""}</div>
+                            {["pending", "confirmed"].includes(a.status) && (
+                              <button className="verify-btn" type="button" style={{ marginTop: 10 }}
+                                onClick={() => cancelMyAppointment(a.id)}>예약 취소</button>
+                            )}
                           </div>
                         ))}
                       </>
@@ -1434,6 +1450,7 @@ function OwnerPage() {
   const [hoursRows, setHoursRows] = useState([]);
   const [defaultsActive, setDefaultsActive] = useState(true);
   const [defaultHours, setDefaultHours] = useState([]);
+  const [customers, setCustomers] = useState([]);
 
   const authed = { headers: { "X-Owner-Token": token } };
 
@@ -1452,6 +1469,8 @@ function OwnerPage() {
       setHoursRows(h.hours);
       setDefaultsActive(h.defaults_active);
       setDefaultHours(h.default_hours || []);
+      const c = await apiFetch("/api/owner/customers", authed);
+      setCustomers(c.customers);
       setMsg(nextMsg || null);
     } catch (e) {
       setMsg({ kind: "error", text: e.message });
@@ -1740,6 +1759,32 @@ function OwnerPage() {
 
             <BusinessOpsSection b={b}
               onApptStatus={apptStatus} onWlDispatch={wlDispatch} onWlDelete={wlDelete} />
+
+            <div className="admin-section">
+              <div className="admin-section-title">고객 이력</div>
+              {customers.length ? (
+                <div className="admin-table-wrap">
+                  <table className="admin-table">
+                    <thead><tr><th>고객</th><th>연락처</th><th>총 예약</th><th>방문 완료</th><th>노쇼</th><th>취소</th><th>최근 방문</th></tr></thead>
+                    <tbody>
+                      {customers.map(c => (
+                        <tr key={c.id}>
+                          <td><strong>{c.name}</strong></td>
+                          <td className="muted">{c.email || "-"}<div>{c.phone_number || ""}</div></td>
+                          <td>{c.total_appointments}</td>
+                          <td>{c.completed}</td>
+                          <td style={c.no_shows > 0 ? { color: "#a33", fontWeight: 600 } : undefined}>{c.no_shows}</td>
+                          <td>{c.cancelled}</td>
+                          <td>{c.last_visit ? fmtDT(c.last_visit) : "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div style={{ fontFamily: "'Cormorant Garamond', serif", color: "var(--sepia-light)", fontSize: 16, padding: "12px 0" }}>아직 고객이 없습니다.</div>
+              )}
+            </div>
           </>
         )}
       </div>

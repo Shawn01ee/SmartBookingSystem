@@ -890,6 +890,41 @@ def expire_v2_payments(db: Session) -> int:
     return processed
 
 
+@router.post("/api/public/appointments/{appointment_id}/cancel")
+def cancel_my_appointment(appointment_id: int, payload: dict, db: Session = Depends(get_db)) -> dict:
+    """Customer self-cancel: requires the email + verification token that made the booking."""
+    email = str(payload.get("email") or "")
+    token = payload.get("verification_token")
+    if not verify_email_session(db, email, token):
+        raise HTTPException(status_code=403, detail="취소 전 이메일 인증이 필요합니다.")
+    appointment = db.get(Appointment, appointment_id)
+    if not appointment:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    customer = db.get(Customer, appointment.customer_id)
+    if not customer or customer.email != normalize_email(email):
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if appointment.status not in ACTIVE_APPOINTMENT_STATUSES:
+        raise HTTPException(status_code=400, detail=f"appointment_not_active:{appointment.status}")
+
+    appointment.status = "cancelled"
+    payment = (
+        db.query(AppointmentPayment)
+        .filter(AppointmentPayment.appointment_id == appointment.id)
+        .order_by(AppointmentPayment.created_at.desc())
+        .first()
+    )
+    if payment:
+        if payment.status == "paid":
+            payment.status = "refunded"
+            appointment.deposit_status = "refunded"
+        elif payment.status == "pending":
+            payment.status = "failed"
+            appointment.deposit_status = "expired"
+    db.commit()
+    dispatch = dispatch_v2_waitlist(db, appointment.business_id, appointment.start_time, appointment.end_time)
+    return {"ok": True, "appointment": serialize_appointment(db, appointment), "dispatch": dispatch}
+
+
 @router.get("/api/public/my-appointments")
 def my_appointments(email: str, verification_token: str, db: Session = Depends(get_db)) -> dict:
     if not verify_email_session(db, email, verification_token):
